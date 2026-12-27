@@ -37,14 +37,12 @@ jobs:
         run: |
           set -euo pipefail
           cd dbeaver/product/community/target/products
-          ls -la
-          shopt -s nullglob
-          dirs=( *win32.win32.x86_64* )
-          if [ ${#dirs[@]} -eq 0 ]; then
-            echo "No win32 product directory found" >&2
-            exit 1
+          if [ -d "org.jkiss.dbeaver.core.product/win32/win32/x86_64" ]; then
+            cd "org.jkiss.dbeaver.core.product/win32/win32/x86_64"
+            zip -r -q "$GITHUB_WORKSPACE/dbeaver-ce-pg-lite-win32-x86_64.zip" .
+          else
+            zip -r -q "$GITHUB_WORKSPACE/dbeaver-ce-pg-lite-win32-x86_64.zip" org.jkiss.dbeaver.core.product
           fi
-          zip -r -q "$GITHUB_WORKSPACE/dbeaver-ce-pg-lite-win32-x86_64.zip" "${dirs[@]}"
           ls -lh "$GITHUB_WORKSPACE/dbeaver-ce-pg-lite-win32-x86_64.zip"
 
       - name: Upload Windows product artifact
