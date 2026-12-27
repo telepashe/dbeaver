@@ -324,6 +324,14 @@
                  name="%command.org.jkiss.dbeaver.ext.postgresql.ui.showDependents.name"
                  description="%command.org.jkiss.dbeaver.ext.postgresql.ui.showDependents.description"
                  categoryId="org.jkiss.dbeaver.core.database"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.copyWhereIn"
+                 name="%command.org.jkiss.dbeaver.ext.postgresql.ui.copyWhereIn.name"
+                 description="%command.org.jkiss.dbeaver.ext.postgresql.ui.copyWhereIn.description"
+                 categoryId="org.jkiss.dbeaver.core.database"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.copyMarkdownTable"
+                 name="%command.org.jkiss.dbeaver.ext.postgresql.ui.copyMarkdownTable.name"
+                 description="%command.org.jkiss.dbeaver.ext.postgresql.ui.copyMarkdownTable.description"
+                 categoryId="org.jkiss.dbeaver.core.database"/>
     </extension>
     
     <extension point="org.eclipse.ui.handlers">
@@ -400,6 +408,32 @@
                 </with>
             </enabledWhen>
         </handler>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.copyWhereIn"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.resultset.PostgreCopyWhereInHandler">
+            <activeWhen>
+                <with variable="activePart">
+                    <adapt type="org.jkiss.dbeaver.ui.controls.resultset.ResultSetViewer"/>
+                </with>
+            </activeWhen>
+            <enabledWhen>
+                <with variable="activePart">
+                    <adapt type="org.jkiss.dbeaver.ui.controls.resultset.ResultSetViewer"/>
+                </with>
+            </enabledWhen>
+        </handler>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.copyMarkdownTable"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.resultset.PostgreCopyMarkdownTableHandler">
+            <activeWhen>
+                <with variable="activePart">
+                    <adapt type="org.jkiss.dbeaver.ui.controls.resultset.ResultSetViewer"/>
+                </with>
+            </activeWhen>
+            <enabledWhen>
+                <with variable="activePart">
+                    <adapt type="org.jkiss.dbeaver.ui.controls.resultset.ResultSetViewer"/>
+                </with>
+            </enabledWhen>
+        </handler>
     </extension>
 
     <extension point="org.eclipse.ui.workbench.texteditor.hyperlinkDetectors">
@@ -453,6 +487,14 @@
         </menuContribution>
         <menuContribution allPopups="false" locationURI="popup:org.jkiss.dbeaver.ui.editors.sql.SQLEditor.EditorContext?after=sql.additions">
             <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition">
+                <visibleWhen checkEnabled="true"/>
+            </command>
+        </menuContribution>
+        <menuContribution allPopups="true" locationURI="popup:org.jkiss.dbeaver.ui.controls.resultset.conext.menu?after=results_additions">
+            <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.copyWhereIn">
+                <visibleWhen checkEnabled="true"/>
+            </command>
+            <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.copyMarkdownTable">
                 <visibleWhen checkEnabled="true"/>
             </command>
         </menuContribution>
