@@ -16,6 +16,7 @@
  */
 package org.jkiss.dbeaver.ui.editors.sql;
 
+import org.eclipse.core.runtime.IAdaptable;
 import org.eclipse.jface.preference.IPreferenceStore;
 import org.eclipse.jface.text.*;
 import org.eclipse.jface.text.contentassist.IContentAssistProcessor;
@@ -64,6 +65,9 @@ import org.jkiss.dbeaver.ui.editors.sql.util.DBeaverHyperLinkDetector;
 import org.jkiss.dbeaver.ui.editors.sql.util.SQLAnnotationHover;
 import org.jkiss.utils.ArrayUtils;
 
+import java.util.HashMap;
+import java.util.Map;
+
 
 /**
  * This class defines the editor add-ons; content assist, content formatter,
@@ -71,6 +75,12 @@ import org.jkiss.utils.ArrayUtils;
  */
 public class SQLEditorSourceViewerConfiguration extends TextSourceViewerConfiguration {
     private static final Log log = Log.getLog(SQLEditorSourceViewerConfiguration.class);
+
+    /**
+     * Hyperlink detector target id for SQL editors. Plugins contribute detectors for SQL object navigation
+     * through the org.eclipse.ui.workbench.texteditor.hyperlinkDetectors extension point.
+     */
+    public static final String HYPERLINK_TARGET_ID = "org.jkiss.dbeaver.ui.editors.sql.hyperlinkTarget";
 
     @Nullable
     private final SQLReconcilingStrategy reconcilingStrategy;
@@ -450,9 +460,32 @@ public class SQLEditorSourceViewerConfiguration extends TextSourceViewerConfigur
             return null;
         }
 
-        return new IHyperlinkDetector[]{
+        IHyperlinkDetector[] baseDetectors = new IHyperlinkDetector[]{
             hyperlinkDetector,
             new DBeaverHyperLinkDetector()};
+        IHyperlinkDetector[] contributedDetectors = getRegisteredHyperlinkDetectors(sourceViewer);
+        if (ArrayUtils.isEmpty(contributedDetectors)) {
+            return baseDetectors;
+        }
+        IHyperlinkDetector[] result = new IHyperlinkDetector[baseDetectors.length + contributedDetectors.length];
+        System.arraycopy(baseDetectors, 0, result, 0, baseDetectors.length);
+        System.arraycopy(contributedDetectors, 0, result, baseDetectors.length, contributedDetectors.length);
+        return result;
+    }
+
+    @Override
+    protected Map<String, IAdaptable> getHyperlinkDetectorTargets(ISourceViewer sourceViewer) {
+        Map<String, IAdaptable> targets = new HashMap<>();
+        targets.put(HYPERLINK_TARGET_ID, new IAdaptable() {
+            @Override
+            public <T> T getAdapter(Class<T> adapterClass) {
+                if (adapterClass.isInstance(editor)) {
+                    return adapterClass.cast(editor);
+                }
+                return editor.getAdapter(adapterClass);
+            }
+        });
+        return targets;
     }
 
     void onDataSourceChange() {

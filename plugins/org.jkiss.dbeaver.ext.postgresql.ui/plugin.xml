@@ -316,6 +316,14 @@
                  name="%command.org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh.name"
                  description="%command.org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh.description"
                  categoryId="org.jkiss.dbeaver.core.database"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition"
+                 name="%command.org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition.name"
+                 description="%command.org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition.description"
+                 categoryId="org.jkiss.dbeaver.core.database"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.showDependents"
+                 name="%command.org.jkiss.dbeaver.ext.postgresql.ui.showDependents.name"
+                 description="%command.org.jkiss.dbeaver.ext.postgresql.ui.showDependents.description"
+                 categoryId="org.jkiss.dbeaver.core.database"/>
     </extension>
     
     <extension point="org.eclipse.ui.handlers">
@@ -360,6 +368,46 @@
                 </or>
             </enabledWhen>
         </handler>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.navigation.PostgreGoToDefinitionHandler">
+            <activeWhen>
+                <with variable="activePart">
+                    <instanceof value="org.eclipse.ui.texteditor.ITextEditor"/>
+                </with>
+            </activeWhen>
+            <enabledWhen>
+                <with variable="activePart">
+                    <instanceof value="org.eclipse.ui.texteditor.ITextEditor"/>
+                </with>
+            </enabledWhen>
+        </handler>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.navigation.PostgreShowDependentsHandler">
+            <activeWhen>
+                <with variable="activePart">
+                    <or>
+                        <instanceof value="org.eclipse.ui.texteditor.ITextEditor"/>
+                        <adapt type="org.jkiss.dbeaver.ui.navigator.INavigatorModelView"/>
+                    </or>
+                </with>
+            </activeWhen>
+            <enabledWhen>
+                <with variable="activePart">
+                    <or>
+                        <instanceof value="org.eclipse.ui.texteditor.ITextEditor"/>
+                        <adapt type="org.jkiss.dbeaver.ui.navigator.INavigatorModelView"/>
+                    </or>
+                </with>
+            </enabledWhen>
+        </handler>
+    </extension>
+
+    <extension point="org.eclipse.ui.workbench.texteditor.hyperlinkDetectors">
+        <hyperlinkDetector
+                id="org.jkiss.dbeaver.ext.postgresql.ui.sqlObjectHyperlinkDetector"
+                name="%hyperlinkDetector.org.jkiss.dbeaver.ext.postgresql.ui.sqlObject.name"
+                targetId="org.jkiss.dbeaver.ui.editors.sql.hyperlinkTarget"
+                class="org.jkiss.dbeaver.ext.postgresql.ui.navigation.PostgreSqlHyperlinkDetector"/>
     </extension>
 
     <extension point="org.eclipse.ui.bindings">
@@ -384,11 +432,27 @@
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" contextId="org.jkiss.dbeaver.ui.context.navigator" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="CTRL+SHIFT+F5"/>
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" contextId="org.jkiss.dbeaver.ui.context.navigator" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="CTRL+SHIFT+F5"/>
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" contextId="org.jkiss.dbeaver.ui.context.navigator" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="M1+SHIFT+F5"/>
+
+        <!-- Go to definition (PostgreSQL): F12 in SQL editor -->
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="F12"/>
     </extension>
 
     <extension point="org.eclipse.ui.menus">
         <menuContribution allPopups="false" locationURI="popup:org.eclipse.ui.popup.any?after=navigator_additions">
             <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh">
+                <visibleWhen checkEnabled="true"/>
+            </command>
+            <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents">
+                <visibleWhen checkEnabled="true"/>
+            </command>
+        </menuContribution>
+        <menuContribution allPopups="false" locationURI="popup:org.jkiss.dbeaver.ui.editors.sql.SQLEditor.EditorContext?after=sql.additions">
+            <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition">
                 <visibleWhen checkEnabled="true"/>
             </command>
         </menuContribution>
