@@ -321,7 +321,9 @@ public final class PgDbaSnapshot {
         if (latest.inRecovery) {
             globalReason = "Reader(복구 중) 스냅샷 — 인스턴스별 통계라 미사용 판정 불가 (Writer에서 캡처)";
         } else if (baseline == latest) {
-            globalReason = "비교할 기준 스냅샷 없음 (스냅샷 1개 저장됨)";
+            globalReason = snapshots.size() > 1
+                ? "stats_reset이 바뀌어(또는 이전 스냅샷이 Reader라) 비교할 기준선 스냅샷이 없음 — 새 기준선부터 관측 필요"
+                : "비교할 기준 스냅샷 없음 (기준선 스냅샷이 필요)";
         } else if (effectiveDays < minObserveDays) {
             globalReason = String.format("관측 기간 부족: %.1f일 (최소 %d일)", effectiveDays, minObserveDays);
         }

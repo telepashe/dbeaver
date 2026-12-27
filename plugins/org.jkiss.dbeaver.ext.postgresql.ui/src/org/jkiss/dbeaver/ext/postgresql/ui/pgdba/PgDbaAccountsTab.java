@@ -85,6 +85,7 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
     private Button guideButton;
     private boolean emailEdited;
     private boolean updatingEmail;
+    private boolean formInitialized;
 
     // account list
     private Text filterText;
@@ -323,7 +324,7 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         PgDbaDialogs.AccountConfigDialog dialog = new PgDbaDialogs.AccountConfigDialog(root.getShell(), config);
         if (dialog.open() == Window.OK && dialog.isSaved()) {
             editor.reloadConfig();
-            applyConfigToForm(true);
+            applyConfigToForm(false);
         }
     }
 
@@ -771,7 +772,12 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
             groupRoles.clear();
             groupRoles.addAll(loadedRoles);
         }
-        applyConfigToForm(true);
+        if (!formInitialized) {
+            applyConfigToForm(true);
+            formInitialized = true;
+        } else {
+            applyConfigToForm(false);
+        }
         populateRoleTable();
         applyAccountFilter();
         updateActionButtons();

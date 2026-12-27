@@ -71,6 +71,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
     private volatile long databaseSizeBytes;
     private volatile boolean capturedNow;
     private volatile String captureNote = "";
+    private volatile boolean pendingManualCapture;
     private final Map<String, String> impactCache = new HashMap<>();
 
     // header controls
@@ -359,6 +360,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
     }
 
     private void captureNow() {
+        pendingManualCapture = true;
         reload(true);
     }
 
@@ -396,17 +398,24 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
             }
         }
         boolean autoCapture = cfg.autoCaptureDaily && !info.inRecovery;
-        boolean needCapture = loaded.isEmpty() || (autoCapture && !hasToday);
-        boolean manualCapture = false;
+        boolean manualSave = pendingManualCapture;
+        pendingManualCapture = false;
+        // manual-only mode (autoCapture off): never write snapshots unless the user presses '스냅샷 저장'.
+        // When no snapshot exists yet a transient (unsaved) snapshot is captured just to show current counters.
+        boolean needCapture = loaded.isEmpty() || manualSave || (autoCapture && !hasToday);
+        boolean shouldSave = manualSave || (autoCapture && !hasToday);
         if (needCapture) {
             try (PgDbaQueryService.DbSession session = PgDbaQueryService.open(monitor, target.database, "스냅샷 캡처")) {
                 PgDbaSnapshot snapshot = PgDbaSnapshot.capture(monitor, info, session, connId, connName, timeoutMs);
-                String json = PgDbaLocalStore.toJson(snapshot);
-                Path file = PgDbaLocalStore.saveSnapshot(connId, database, json);
                 loaded.add(snapshot);
-                captured = true;
-                manualCapture = !autoCapture;
-                note = "스냅샷 저장: " + file.getFileName();
+                if (shouldSave) {
+                    String json = PgDbaLocalStore.toJson(snapshot);
+                    Path file = PgDbaLocalStore.saveSnapshot(connId, database, json);
+                    captured = true;
+                    note = "스냅샷 저장: " + file.getFileName();
+                } else {
+                    note = "수동 전용 — 스냅샷을 저장하지 않았습니다. '스냅샷 저장 (지금)'을 눌러 기준선을 만드세요.";
+                }
             } catch (Exception e) {
                 note = "스냅샷 캡처 실패: " + e.getMessage();
             }
