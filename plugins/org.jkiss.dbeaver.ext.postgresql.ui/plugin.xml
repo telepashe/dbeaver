@@ -21,6 +21,13 @@
             class="org.jkiss.dbeaver.ext.postgresql.ui.editors.PostgreLockEditor"
             id="org.jkiss.dbeaver.ext.postgresql.ui.editors.PostgreLockEditor">
         </editor>
+        <editor
+            name="%editor.pgdba.name"
+            icon="platform:/plugin/org.jkiss.dbeaver.ext.postgresql.ui/icons/pg_dba.svg"
+            class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaDashboardEditor"
+            id="org.jkiss.dbeaver.ext.postgresql.ui.editors.PgDbaDashboardEditor"
+            contributorClass="org.jkiss.dbeaver.ui.editors.EditorSearchActionsContributor">
+        </editor>
     </extension>
 
     <extension point="org.jkiss.dbeaver.dataSourceProvider">
@@ -333,6 +340,84 @@
                  description="%command.org.jkiss.dbeaver.ext.postgresql.ui.copyMarkdownTable.description"
                  categoryId="org.jkiss.dbeaver.core.database"/>
     </extension>
+
+    <!-- PG DBA (by refine) commands -->
+    <extension point="org.eclipse.ui.commands">
+        <category id="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba" name="%category.pgdba.name"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open"
+                 name="%command.pgdba.open.name"
+                 description="%command.pgdba.open.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.accounts"
+                 name="%command.pgdba.open.accounts.name"
+                 description="%command.pgdba.open.accounts.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.bloat"
+                 name="%command.pgdba.open.bloat.name"
+                 description="%command.pgdba.open.bloat.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.locks"
+                 name="%command.pgdba.open.locks.name"
+                 description="%command.pgdba.open.locks.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.sqlstats"
+                 name="%command.pgdba.open.sqlstats.name"
+                 description="%command.pgdba.open.sqlstats.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.audit"
+                 name="%command.pgdba.open.audit.name"
+                 description="%command.pgdba.open.audit.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.safeDdl"
+                 name="%command.pgdba.safeDdl.name"
+                 description="%command.pgdba.safeDdl.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.explainAnalyzer"
+                 name="%command.pgdba.explainAnalyzer.name"
+                 description="%command.pgdba.explainAnalyzer.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+    </extension>
+
+    <extension point="org.eclipse.ui.handlers">
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaOpenDashboardHandler"/>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.accounts"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaOpenDashboardHandler"/>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.bloat"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaOpenDashboardHandler"/>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.locks"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaOpenDashboardHandler"/>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.sqlstats"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaOpenDashboardHandler"/>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.audit"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaOpenDashboardHandler"/>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.safeDdl"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaSafeDdlHandler">
+            <activeWhen>
+                <with variable="activePart">
+                    <adapt type="org.jkiss.dbeaver.model.DBPContextProvider"/>
+                </with>
+            </activeWhen>
+            <enabledWhen>
+                <with variable="activePart">
+                    <adapt type="org.jkiss.dbeaver.model.DBPContextProvider"/>
+                </with>
+            </enabledWhen>
+        </handler>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.explainAnalyzer"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaExplainHandler">
+            <activeWhen>
+                <with variable="activePart">
+                    <adapt type="org.jkiss.dbeaver.model.DBPContextProvider"/>
+                </with>
+            </activeWhen>
+            <enabledWhen>
+                <with variable="activePart">
+                    <adapt type="org.jkiss.dbeaver.model.DBPContextProvider"/>
+                </with>
+            </enabledWhen>
+        </handler>
+    </extension>
     
     <extension point="org.eclipse.ui.handlers">
         <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.refreshSubscription"
@@ -468,6 +553,10 @@
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" contextId="org.jkiss.dbeaver.ui.context.navigator" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="M1+SHIFT+F5"/>
 
         <!-- Go to definition (PostgreSQL): F12 in SQL editor -->
+        <!-- PG DBA dashboard: Ctrl+Alt+D -->
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open" contextId="org.eclipse.ui.contexts.window" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="CTRL+ALT+D"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open" contextId="org.eclipse.ui.contexts.window" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="CTRL+ALT+D"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open" contextId="org.eclipse.ui.contexts.window" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="M1+ALT+D"/>
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="F12"/>
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="F12"/>
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="F12"/>
@@ -488,6 +577,42 @@
         <menuContribution allPopups="false" locationURI="popup:org.jkiss.dbeaver.ui.editors.sql.SQLEditor.EditorContext?after=sql.additions">
             <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition">
                 <visibleWhen checkEnabled="true"/>
+            </command>
+            <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.safeDdl">
+                <visibleWhen checkEnabled="true"/>
+            </command>
+            <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.explainAnalyzer">
+                <visibleWhen checkEnabled="true"/>
+            </command>
+        </menuContribution>
+        <!-- PG DBA main menu (after Database) and main toolbar -->
+        <menuContribution allPopups="false" locationURI="menu:org.eclipse.ui.main.menu?after=dataSourceMenu">
+            <menu id="pgDbaMenu" label="%menu.pgdba.label">
+                <visibleWhen><reference definitionId="DBeaverPerspectiveActive"/></visibleWhen>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open" id="pgdba.open"/>
+                <separator name="pgdba.tabs" visible="true"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.accounts" id="pgdba.open.accounts"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.bloat" id="pgdba.open.bloat"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.locks" id="pgdba.open.locks"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.sqlstats" id="pgdba.open.sqlstats"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.audit" id="pgdba.open.audit"/>
+                <separator name="pgdba.tools" visible="true"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.quickSearch" id="pgdba.tools.quickSearch"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" id="pgdba.tools.goToDefinition"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" id="pgdba.tools.showDependents"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" id="pgdba.tools.forceRefresh"/>
+                <separator name="pgdba.tools2" visible="true"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.safeDdl" id="pgdba.tools.safeDdl"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.explainAnalyzer" id="pgdba.tools.explainAnalyzer"/>
+            </menu>
+        </menuContribution>
+        <menuContribution allPopups="false" locationURI="toolbar:org.eclipse.ui.main.toolbar?after=additions">
+            <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open"
+                     id="pgdba.toolbar.open"
+                     label="PG DBA"
+                     icon="platform:/plugin/org.jkiss.dbeaver.ext.postgresql.ui/icons/pg_dba.svg"
+                     tooltip="%command.pgdba.open.description">
+                <visibleWhen><reference definitionId="DBeaverPerspectiveActive"/></visibleWhen>
             </command>
         </menuContribution>
         <menuContribution allPopups="true" locationURI="popup:org.jkiss.dbeaver.ui.controls.resultset.conext.menu?after=results_additions">

@@ -25,4 +25,5 @@ Export-Package: org.jkiss.dbeaver.ext.postgresql,
  org.jkiss.dbeaver.ext.postgresql.ui.config,
  org.jkiss.dbeaver.ext.postgresql.ui.editors
 Bundle-Localization: OSGI-INF/l10n/bundle
+Import-Package: com.google.gson
 Automatic-Module-Name: org.jkiss.dbeaver.ext.postgresql.ui

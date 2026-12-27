@@ -1,0 +1,599 @@
+/*
+ * DBeaver - Universal Database Manager
+ * Copyright (C) 2010-2026 DBeaver Corp and others
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jkiss.dbeaver.ext.postgresql.ui.pgdba;
+
+import org.eclipse.core.runtime.IStatus;
+import org.eclipse.core.runtime.Status;
+import org.eclipse.jface.dialogs.MessageDialog;
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.custom.CTabFolder;
+import org.eclipse.swt.custom.CTabItem;
+import org.eclipse.swt.graphics.Font;
+import org.eclipse.swt.graphics.FontData;
+import org.eclipse.swt.layout.FillLayout;
+import org.eclipse.swt.layout.GridData;
+import org.eclipse.swt.layout.GridLayout;
+import org.eclipse.swt.widgets.Button;
+import org.eclipse.swt.widgets.Combo;
+import org.eclipse.swt.widgets.Composite;
+import org.eclipse.swt.widgets.Control;
+import org.eclipse.swt.widgets.Display;
+import org.eclipse.swt.widgets.Label;
+import org.jkiss.code.NotNull;
+import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.DBException;
+import org.jkiss.dbeaver.Log;
+import org.jkiss.dbeaver.ext.postgresql.model.PostgreDataSource;
+import org.jkiss.dbeaver.model.runtime.AbstractJob;
+import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
+import org.jkiss.dbeaver.ui.UIUtils;
+import org.jkiss.dbeaver.ui.editors.SinglePageDatabaseEditor;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * PG DBA 통합 대시보드 — 5탭 + 공통 헤더 (연결/역할 배지 · 연결 포화도 · 실행 모드 · 새로고침).
+ */
+public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboardEditorInput> {
+
+    private static final Log log = Log.getLog(PgDbaDashboardEditor.class);
+
+    /** Target selected by the opening handler (active SQL editor / navigator selection). */
+    private static volatile PgDbaTarget preferredTarget;
+
+    public static void setPreferredTarget(@Nullable PgDbaTarget target) {
+        preferredTarget = target;
+    }
+
+    private Composite topComposite;
+    private Combo dataSourceCombo;
+    private Button refreshButton;
+    private Combo modeCombo;
+    private Label badgeLabel;
+    private Label saturationLabel;
+    private Label lastRefreshLabel;
+    private Label warningLabel;
+    private CTabFolder tabFolder;
+    private final CTabItem[] tabItems = new CTabItem[PgDbaConstants.TAB_IDS.length];
+    private final PgDbaAbstractTab[] tabs = new PgDbaAbstractTab[PgDbaConstants.TAB_IDS.length];
+
+    private final List<PostgreDataSource> dataSources = new ArrayList<>();
+    private PgDbaTarget target;
+    private volatile PgDbaServerInfo serverInfo;
+    private PgDbaLocalStore.IssuerConfig config = new PgDbaLocalStore.IssuerConfig();
+    private boolean headerLoading;
+    private volatile boolean disposed;
+    private int refreshGeneration;
+    private int autoToken;
+    private volatile boolean refreshingSuppressed;
+
+    @Override
+    public void createEditorControl(Composite parent) {
+        config = PgDbaLocalStore.loadConfig();
+        parent.setLayout(new FillLayout());
+
+        topComposite = new Composite(parent, SWT.NONE);
+        GridLayout topLayout = new GridLayout(1, false);
+        topLayout.marginWidth = 6;
+        topLayout.marginHeight = 6;
+        topLayout.verticalSpacing = 4;
+        topComposite.setLayout(topLayout);
+
+        createHeader(topComposite);
+
+        tabFolder = new CTabFolder(topComposite, SWT.TOP | SWT.FLAT | SWT.BORDER);
+        tabFolder.setLayoutData(new GridData(GridData.FILL_BOTH));
+        for (int i = 0; i < PgDbaConstants.TAB_IDS.length; i++) {
+            CTabItem item = new CTabItem(tabFolder, SWT.NONE);
+            item.setText(PgDbaConstants.TAB_TITLES[i]);
+            tabItems[i] = item;
+        }
+        tabFolder.setSelection(0);
+        tabFolder.addListener(SWT.Selection, e -> onTabSelected());
+
+        loadDataSources();
+        PgDbaTarget preferred = preferredTarget;
+        preferredTarget = null;
+        if (preferred != null && preferred.dataSource != null && preferred.dataSource.getContainer().isConnected()) {
+            target = preferred;
+        }
+        selectTargetInCombo();
+        updateModeComboFromConfig();
+        ensureTab(tabFolder.getSelectionIndex());
+        updateHeader();
+
+        if (target == null) {
+            setWarning("연결된 PostgreSQL 데이터소스가 없습니다. 헤더의 연결 목록에서 선택하거나 먼저 PostgreSQL 연결을 열어 주세요.");
+            setLastRefresh("연결 없음");
+            refreshButton.setEnabled(!dataSources.isEmpty());
+        } else {
+            doRefresh(true);
+        }
+    }
+
+    private void createHeader(@NotNull Composite parent) {
+        Composite header = new Composite(parent, SWT.NONE);
+        header.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        GridLayout layout = new GridLayout(1, false);
+        layout.marginWidth = 0;
+        layout.marginHeight = 0;
+        layout.verticalSpacing = 3;
+        header.setLayout(layout);
+
+        Composite row1 = new Composite(header, SWT.NONE);
+        row1.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        GridLayout row1Layout = new GridLayout(8, false);
+        row1Layout.marginWidth = 0;
+        row1Layout.marginHeight = 0;
+        row1.setLayout(row1Layout);
+
+        new Label(row1, SWT.NONE).setText("PG 연결:");
+        dataSourceCombo = new Combo(row1, SWT.READ_ONLY | SWT.DROP_DOWN);
+        GridData dsData = new GridData(SWT.LEFT, SWT.CENTER, false, false);
+        dsData.widthHint = 240;
+        dataSourceCombo.setLayoutData(dsData);
+        dataSourceCombo.addListener(SWT.Selection, e -> onDataSourceSelected());
+
+        refreshButton = new Button(row1, SWT.PUSH);
+        refreshButton.setText("새로고침 (F5)");
+        refreshButton.setToolTipText("서버 정보와 현재 탭을 다시 읽습니다 (SELECT만 수행)");
+        refreshButton.addListener(SWT.Selection, e -> doRefresh(true));
+
+        Label modeLabel = new Label(row1, SWT.NONE);
+        modeLabel.setText("실행 모드:");
+        modeCombo = new Combo(row1, SWT.READ_ONLY | SWT.DROP_DOWN);
+        modeCombo.setItems("수동 (버튼으로만)", "자동 (주기 갱신)", "프로덕션 (수동 · 짧은 timeout)");
+        modeCombo.setToolTipText("자동 갱신은 열려 있는 탭과 헤더 상태만 다시 읽습니다. 감사 스냅샷은 자동으로 저장하지 않습니다.");
+        modeCombo.addListener(SWT.Selection, e -> onModeChanged());
+
+        Button configButton = new Button(row1, SWT.PUSH);
+        configButton.setText("템플릿/기본값 설정");
+        configButton.addListener(SWT.Selection, e -> openConfigDialog());
+
+        lastRefreshLabel = new Label(row1, SWT.NONE);
+        GridData lastData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        lastRefreshLabel.setLayoutData(lastData);
+        lastRefreshLabel.setText("마지막 갱신: -");
+
+        Composite row2 = new Composite(header, SWT.NONE);
+        row2.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        GridLayout row2Layout = new GridLayout(3, false);
+        row2Layout.marginWidth = 0;
+        row2Layout.marginHeight = 0;
+        row2.setLayout(row2Layout);
+
+        badgeLabel = new Label(row2, SWT.NONE);
+        Font base = badgeLabel.getFont();
+        FontData[] data = base.getFontData();
+        for (FontData fd : data) {
+            fd.setStyle(SWT.BOLD);
+        }
+        Font bold = new Font(base.getDisplay(), data);
+        badgeLabel.setFont(bold);
+        badgeLabel.addListener(SWT.Dispose, e -> bold.dispose());
+        badgeLabel.setText("연결 대기");
+
+        saturationLabel = new Label(row2, SWT.NONE);
+        saturationLabel.setText("");
+        saturationLabel.setToolTipText("pg_stat_activity 세션 수 / max_connections");
+
+        new Label(row2, SWT.NONE).setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+
+        warningLabel = new Label(header, SWT.WRAP);
+        GridData warnData = new GridData(GridData.FILL_HORIZONTAL);
+        warnData.horizontalSpan = 1;
+        warningLabel.setLayoutData(warnData);
+        warningLabel.setForeground(header.getDisplay().getSystemColor(SWT.COLOR_DARK_RED));
+        warningLabel.setText("");
+        warningLabel.setToolTipText("");
+    }
+
+    private void loadDataSources() {
+        dataSources.clear();
+        dataSources.addAll(PgDbaTarget.listPostgresDataSources());
+        String[] items = new String[dataSources.size()];
+        for (int i = 0; i < dataSources.size(); i++) {
+            PostgreDataSource ds = dataSources.get(i);
+            items[i] = ds.getContainer().getName() + (ds.getContainer().isConnected() ? "" : " (미연결)");
+        }
+        dataSourceCombo.setItems(items);
+    }
+
+    private void selectTargetInCombo() {
+        if (target == null) {
+            if (!dataSources.isEmpty()) {
+                dataSourceCombo.select(0);
+            }
+            return;
+        }
+        for (int i = 0; i < dataSources.size(); i++) {
+            if (dataSources.get(i) == target.dataSource) {
+                dataSourceCombo.select(i);
+                return;
+            }
+        }
+    }
+
+    private void updateModeComboFromConfig() {
+        if (PgDbaConstants.MODE_AUTO.equalsIgnoreCase(config.executionMode)) {
+            modeCombo.select(1);
+        } else if (PgDbaConstants.MODE_PRODUCTION.equalsIgnoreCase(config.executionMode)) {
+            modeCombo.select(2);
+        } else {
+            modeCombo.select(0);
+        }
+    }
+
+    @NotNull
+    public String getExecutionMode() {
+        if (modeCombo == null || modeCombo.isDisposed()) {
+            return PgDbaConstants.MODE_MANUAL;
+        }
+        return switch (modeCombo.getSelectionIndex()) {
+            case 1 -> PgDbaConstants.MODE_AUTO;
+            case 2 -> PgDbaConstants.MODE_PRODUCTION;
+            default -> PgDbaConstants.MODE_MANUAL;
+        };
+    }
+
+    public int getQueryTimeoutMs() {
+        return PgDbaConstants.MODE_PRODUCTION.equals(getExecutionMode())
+            ? PgDbaConstants.SHORT_QUERY_TIMEOUT_MS
+            : PgDbaConstants.DEFAULT_QUERY_TIMEOUT_MS;
+    }
+
+    private void onModeChanged() {
+        config.executionMode = getExecutionMode();
+        if (PgDbaConstants.MODE_AUTO.equals(config.executionMode)) {
+            scheduleAutoRefresh();
+        } else {
+            autoToken++;
+        }
+    }
+
+    private void onDataSourceSelected() {
+        int index = dataSourceCombo.getSelectionIndex();
+        if (index < 0 || index >= dataSources.size()) {
+            return;
+        }
+        PostgreDataSource selected = dataSources.get(index);
+        if (!selected.getContainer().isConnected()) {
+            setLastRefresh("연결하는 중...");
+            AbstractJob job = new AbstractJob("PG DBA 연결") {
+                @Override
+                protected IStatus run(@NotNull DBRProgressMonitor monitor) {
+                    Throwable error = null;
+                    try {
+                        selected.getContainer().connect(monitor, false, false);
+                    } catch (Throwable e) {
+                        error = e;
+                    }
+                    final Throwable connectError = error;
+                    UIUtils.asyncExec(() -> {
+                        if (disposed || topComposite == null || topComposite.isDisposed()) {
+                            return;
+                        }
+                        if (connectError != null) {
+                            setWarning("연결 실패: " + message(connectError));
+                            setLastRefresh("연결 실패");
+                            return;
+                        }
+                        reloadDataSourcesKeepSelection(selected);
+                        target = PgDbaTarget.of(selected, selected.getDefaultInstance(), target == null ? null : target.defaultSchema);
+                        serverInfo = null;
+                        doRefresh(true);
+                    });
+                    return Status.OK_STATUS;
+                }
+            };
+            job.setUser(false);
+            job.schedule();
+        } else {
+            target = PgDbaTarget.of(selected, selected.getDefaultInstance(), target == null ? null : target.defaultSchema);
+            serverInfo = null;
+            doRefresh(true);
+        }
+    }
+
+    private void reloadDataSourcesKeepSelection(@NotNull PostgreDataSource selected) {
+        loadDataSources();
+        for (int i = 0; i < dataSources.size(); i++) {
+            if (dataSources.get(i) == selected) {
+                dataSourceCombo.select(i);
+                return;
+            }
+        }
+    }
+
+    private void openConfigDialog() {
+        PgDbaDialogs.AccountConfigDialog dialog = new PgDbaDialogs.AccountConfigDialog(getSite().getShell(), config);
+        if (dialog.open() == org.eclipse.jface.window.Window.OK && dialog.isSaved()) {
+            config = PgDbaLocalStore.loadConfig();
+            updateModeComboFromConfig();
+            PgDbaAbstractTab tab = currentTab();
+            if (tab != null && serverInfo != null) {
+                tab.reload(true);
+            }
+        }
+    }
+
+    public void refreshAll() {
+        doRefresh(true);
+    }
+
+    public void reloadConfig() {
+        config = PgDbaLocalStore.loadConfig();
+    }
+
+    public void selectTarget(@NotNull PgDbaTarget newTarget) {
+        if (topComposite == null || topComposite.isDisposed() || newTarget.dataSource == null) {
+            return;
+        }
+        loadDataSources();
+        for (int i = 0; i < dataSources.size(); i++) {
+            if (dataSources.get(i) == newTarget.dataSource) {
+                dataSourceCombo.select(i);
+                break;
+            }
+        }
+        if (target == null || target.dataSource != newTarget.dataSource || target.database != newTarget.database) {
+            target = newTarget;
+            serverInfo = null;
+            doRefresh(true);
+        }
+    }
+
+    private void doRefresh(boolean userTriggered) {
+        if (disposed || headerLoading || topComposite == null || topComposite.isDisposed()) {
+            return;
+        }
+        PgDbaTarget currentTarget = target;
+        if (currentTarget == null) {
+            return;
+        }
+        headerLoading = true;
+        final int generation = ++refreshGeneration;
+        setLastRefresh("갱신 중...");
+        refreshButton.setEnabled(false);
+        AbstractJob job = new AbstractJob("PG DBA 서버 정보") {
+            @Override
+            protected IStatus run(@NotNull DBRProgressMonitor monitor) {
+                PgDbaServerInfo probed = null;
+                Throwable error = null;
+                try (PgDbaQueryService.DbSession dbSession = PgDbaQueryService.open(monitor, currentTarget.database, "서버 정보")) {
+                    probed = PgDbaServerInfo.probe(monitor, currentTarget.dataSource, currentTarget.database, dbSession);
+                } catch (Throwable e) {
+                    error = e;
+                }
+                final PgDbaServerInfo info = probed;
+                final Throwable probeError = error;
+                UIUtils.asyncExec(() -> {
+                    headerLoading = false;
+                    if (disposed || topComposite == null || topComposite.isDisposed()) {
+                        return;
+                    }
+                    refreshButton.setEnabled(true);
+                    if (probeError != null) {
+                        setLastRefresh("오류: " + message(probeError));
+                        setWarning("서버 정보 조회 실패: " + message(probeError));
+                        return;
+                    }
+                    if (generation != refreshGeneration) {
+                        return;
+                    }
+                    serverInfo = info;
+                    updateHeader();
+                    setLastRefresh("마지막 갱신: " + PgDbaSql.nowText());
+                    int index = tabFolder.getSelectionIndex();
+                    if (index >= 0) {
+                        ensureTab(index);
+                        PgDbaAbstractTab tab = tabs[index];
+                        if (tab != null) {
+                            tab.reload(userTriggered);
+                        }
+                    }
+                    scheduleAutoRefresh();
+                });
+                return Status.OK_STATUS;
+            }
+        };
+        job.setUser(false);
+        job.schedule();
+    }
+
+    private void scheduleAutoRefresh() {
+        autoToken++;
+        if (disposed || !PgDbaConstants.MODE_AUTO.equals(getExecutionMode()) || topComposite == null || topComposite.isDisposed()) {
+            return;
+        }
+        int seconds = Math.max(5, config.autoRefreshSeconds);
+        final int token = autoToken;
+        Display display = topComposite.getDisplay();
+        display.timerExec(seconds * 1000, () -> {
+            if (disposed || token != autoToken || !PgDbaConstants.MODE_AUTO.equals(getExecutionMode())) {
+                return;
+            }
+            if (refreshingSuppressed || headerLoading) {
+                scheduleAutoRefresh();
+                return;
+            }
+            doRefresh(false);
+        });
+    }
+
+    public void setRefreshingSuppressed(boolean suppressed) {
+        this.refreshingSuppressed = suppressed;
+    }
+
+    private void onTabSelected() {
+        int index = tabFolder.getSelectionIndex();
+        if (index < 0) {
+            return;
+        }
+        ensureTab(index);
+        PgDbaAbstractTab tab = tabs[index];
+        if (tab != null && serverInfo != null) {
+            tab.refreshIfLoaded(false);
+        }
+    }
+
+    private void ensureTab(int index) {
+        if (index < 0 || index >= tabs.length || tabItems[index].getControl() != null) {
+            return;
+        }
+        PgDbaAbstractTab tab = switch (index) {
+            case 0 -> new PgDbaAccountsTab(this);
+            case 1 -> new PgDbaBloatTab(this);
+            case 2 -> new PgDbaLockTab(this);
+            case 3 -> new PgDbaStatementsTab(this);
+            default -> new PgDbaAuditTab(this);
+        };
+        tabs[index] = tab;
+        Control control = tab.createControl(tabFolder);
+        tabItems[index].setControl(control);
+    }
+
+    @Nullable
+    private PgDbaAbstractTab currentTab() {
+        int index = tabFolder == null || tabFolder.isDisposed() ? -1 : tabFolder.getSelectionIndex();
+        if (index < 0) {
+            return null;
+        }
+        ensureTab(index);
+        return tabs[index];
+    }
+
+    public void selectTab(@NotNull String tabId) {
+        if (tabFolder == null || tabFolder.isDisposed()) {
+            return;
+        }
+        int index = PgDbaConstants.tabIndex(tabId);
+        tabFolder.setSelection(index);
+        onTabSelected();
+    }
+
+    private void updateHeader() {
+        PgDbaServerInfo info = serverInfo;
+        if (info == null) {
+            badgeLabel.setText("연결 대기");
+            saturationLabel.setText("");
+            return;
+        }
+        StringBuilder badge = new StringBuilder();
+        badge.append(info.getPlatformLabel())
+            .append("  ·  ").append(info.getRoleLabel())
+            .append("  ·  ").append(info.databaseName)
+            .append("  ·  ").append(info.userName)
+            .append("  ·  v").append(PgDbaSql.truncate(info.serverVersion, 40));
+        if (info.txReadOnly) {
+            badge.append("  ·  read_only");
+        }
+        badgeLabel.setText(badge.toString());
+        saturationLabel.setText(info.getConnectionSaturationLabel());
+        saturationLabel.setToolTipText("max_connections=" + info.maxConnections
+            + ", reserved=" + info.reservedConnections
+            + ", active=" + info.activeCount
+            + ", idle=" + info.idleCount
+            + ", idle in tx=" + info.idleInTxCount
+            + ", lock 대기=" + info.waitingCount);
+
+        List<String> warnings = new ArrayList<>();
+        if (info.inRecovery) {
+            warnings.add("Reader(복구 중) 연결입니다 — 통계가 Writer와 다르며 미사용 판정·VACUUM은 Writer에서만 가능합니다.");
+        }
+        if (info.txReadOnly) {
+            warnings.add("현재 세션이 read_only 입니다.");
+        }
+        if (info.trackFunctions == null || "none".equalsIgnoreCase(info.trackFunctions)) {
+            warnings.add("track_functions=none — 함수 사용 통계를 판정할 수 없습니다.");
+        }
+        if (info.statsReset != null && info.observedDays < 1.0) {
+            warnings.add("stats_reset이 24시간 이내입니다 — 미사용 판정은 보류됩니다.");
+        }
+        if (info.getXidAgePercent() >= 80.0) {
+            warnings.add(String.format("XID Wraparound 위험: age(datfrozenxid)=%d (autovacuum_freeze_max_age의 %.0f%%)",
+                info.datfrozenxidAge, info.getXidAgePercent()));
+        }
+        setWarning(String.join("  ", warnings));
+    }
+
+    private void setWarning(@Nullable String text) {
+        if (warningLabel == null || warningLabel.isDisposed()) {
+            return;
+        }
+        String value = text == null ? "" : text;
+        warningLabel.setText(value);
+        warningLabel.getParent().layout(true, true);
+    }
+
+    private void setLastRefresh(@NotNull String text) {
+        if (lastRefreshLabel != null && !lastRefreshLabel.isDisposed()) {
+            lastRefreshLabel.setText(text);
+        }
+    }
+
+    @Nullable
+    public PgDbaTarget getTarget() {
+        return target;
+    }
+
+    @Nullable
+    public PgDbaServerInfo getServerInfo() {
+        return serverInfo;
+    }
+
+    @NotNull
+    public PgDbaLocalStore.IssuerConfig getConfig() {
+        return config;
+    }
+
+    @Override
+    public void setFocus() {
+        if (topComposite != null && !topComposite.isDisposed()) {
+            topComposite.setFocus();
+        }
+    }
+
+    @Override
+    public void dispose() {
+        disposed = true;
+        autoToken++;
+        for (PgDbaAbstractTab tab : tabs) {
+            if (tab != null) {
+                try {
+                    tab.dispose();
+                } catch (RuntimeException e) {
+                    log.debug("Error disposing tab", e);
+                }
+            }
+        }
+        super.dispose();
+    }
+
+    @NotNull
+    private static String message(@NotNull Throwable error) {
+        if (error instanceof DBException && error.getMessage() != null) {
+            return error.getMessage();
+        }
+        return error.getMessage() == null ? error.toString() : error.getMessage();
+    }
+
+    protected void showInfo(@NotNull String title, @NotNull String text) {
+        MessageDialog.openInformation(getSite().getShell(), title, text);
+    }
+}

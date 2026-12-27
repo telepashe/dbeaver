@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>PG DBA</title>
+  <ellipse cx="8" cy="3.2" rx="5.2" ry="2" fill="#336791"/>
+  <path d="M2.8 3.2v4c0 1.1 2.33 2 5.2 2s5.2-.9 5.2-2v-4" fill="none" stroke="#336791" stroke-width="1.2"/>
+  <path d="M2.8 7.2v3.6c0 1.1 2.33 2 5.2 2s5.2-.9 5.2-2V7.2" fill="none" stroke="#336791" stroke-width="1.2" opacity="0.75"/>
+  <polyline points="5.2,10.3 6.8,11.7 10.6,7.6" fill="none" stroke="#e8a33d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
