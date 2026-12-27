@@ -45,7 +45,7 @@ import java.util.List;
 public final class PgDbaTarget {
 
     private static final Log log = Log.getLog(PgDbaTarget.class);
-    private static final String POSTGRES_PROVIDER_ID = "postgresql";
+    public static final String POSTGRES_PROVIDER_ID = "postgresql";
 
     public final PostgreDataSource dataSource;
     public final PostgreDatabase database;

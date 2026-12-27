@@ -376,6 +376,10 @@
                  name="%command.pgdba.explainAnalyzer.name"
                  description="%command.pgdba.explainAnalyzer.description"
                  categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.sessionStatus"
+                 name="%command.pgdba.sessionStatus.name"
+                 description="%command.pgdba.sessionStatus.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
     </extension>
 
     <extension point="org.eclipse.ui.handlers">
@@ -417,6 +421,8 @@
                 </with>
             </enabledWhen>
         </handler>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.sessionStatus"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaSessionStatusHandler"/>
     </extension>
     
     <extension point="org.eclipse.ui.handlers">
@@ -604,6 +610,8 @@
                 <separator name="pgdba.tools2" visible="true"/>
                 <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.safeDdl" id="pgdba.tools.safeDdl"/>
                 <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.explainAnalyzer" id="pgdba.tools.explainAnalyzer"/>
+                <separator name="pgdba.session" visible="true"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.sessionStatus" id="pgdba.tools.sessionStatus" style="toggle"/>
             </menu>
         </menuContribution>
         <menuContribution allPopups="false" locationURI="toolbar:org.eclipse.ui.main.toolbar?after=additions">
@@ -649,6 +657,12 @@
         <generator id="procedureCheck" class="org.jkiss.dbeaver.ext.postgresql.model.sql.generator.SQLGeneratorProcedureCheck" label="CHECK (via plpgsql_check)" description="Check (via plpgsql_check)" order="2000">
             <objectType name="org.jkiss.dbeaver.ext.postgresql.model.PostgreProcedure"/>
         </generator>
+    </extension>
+
+    <!-- PG DBA session status bar above SQL editors (Role / timeout) -->
+    <extension point="org.jkiss.dbeaver.sql.editorAddIns">
+        <addIn id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.sessionStatus"
+               class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaSessionStatusAddIn"/>
     </extension>
 
     <extension point="org.eclipse.core.runtime.preferences">

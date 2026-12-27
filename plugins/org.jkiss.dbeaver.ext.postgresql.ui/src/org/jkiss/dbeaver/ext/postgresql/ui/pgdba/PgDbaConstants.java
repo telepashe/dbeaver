@@ -35,6 +35,7 @@ public final class PgDbaConstants {
     public static final String CMD_OPEN_AUDIT = CMD_OPEN + ".audit";
     public static final String CMD_SAFE_DDL = CMD_PREFIX + "safeDdl";
     public static final String CMD_EXPLAIN_ANALYZER = CMD_PREFIX + "explainAnalyzer";
+    public static final String CMD_SESSION_STATUS = CMD_PREFIX + "sessionStatus";
 
     public static final String EDITOR_ID = "org.jkiss.dbeaver.ext.postgresql.ui.editors.PgDbaDashboardEditor";
 

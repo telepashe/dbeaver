@@ -111,6 +111,7 @@ import org.jkiss.dbeaver.ui.dialogs.EnterNameDialog;
 import org.jkiss.dbeaver.ui.editors.*;
 import org.jkiss.dbeaver.ui.editors.sql.addins.SQLEditorAddIn;
 import org.jkiss.dbeaver.ui.editors.sql.addins.SQLEditorAddInDescriptor;
+import org.jkiss.dbeaver.ui.editors.sql.addins.SQLEditorAddInHeaderProvider;
 import org.jkiss.dbeaver.ui.editors.sql.addins.SQLEditorAddInsRegistry;
 import org.jkiss.dbeaver.ui.editors.sql.commands.MultipleResultsPerTabMenuContribution;
 import org.jkiss.dbeaver.ui.editors.sql.execute.SQLQueryJob;
@@ -1285,16 +1286,36 @@ public class SQLEditor extends SQLEditorBase implements
         gd.verticalIndent = 5;
         sqlExtraPanelSash.setLayoutData(gd);
 
+        // Editor area: optional header strip (contributed by SQL editor add-ins) above the editor control
+        Composite editorArea = new Composite(sqlExtraPanelSash, SWT.NONE);
+        editorArea.setLayoutData(new GridData(GridData.FILL_BOTH));
+        GridLayout editorAreaLayout = new GridLayout(1, false);
+        editorAreaLayout.marginWidth = 0;
+        editorAreaLayout.marginHeight = 0;
+        editorAreaLayout.horizontalSpacing = 0;
+        editorAreaLayout.verticalSpacing = 0;
+        editorArea.setLayout(editorAreaLayout);
+
+        for (SQLEditorAddIn addIn : addIns) {
+            if (addIn instanceof SQLEditorAddInHeaderProvider headerProvider) {
+                try {
+                    headerProvider.createEditorHeader(this, editorArea);
+                } catch (Throwable ex) {
+                    log.error("Error creating SQL editor header for add-in " + addIn.getClass().getName(), ex); //$NON-NLS-1$
+                }
+            }
+        }
+
         // Create editor presentations sash
         StackLayout presentationStackLayout = null;
         if (!extraPresentationManager.presentations.isEmpty()) {
-            presentationStack = new Composite(sqlExtraPanelSash, SWT.NONE);
+            presentationStack = new Composite(editorArea, SWT.NONE);
             presentationStack.setLayoutData(new GridData(GridData.FILL_BOTH));
             presentationStackLayout = new StackLayout();
             presentationStack.setLayout(presentationStackLayout);
             editorContainer = presentationStack;
         } else {
-            editorContainer = sqlExtraPanelSash;
+            editorContainer = editorArea;
         }
 
         super.createPartControl(editorContainer);
