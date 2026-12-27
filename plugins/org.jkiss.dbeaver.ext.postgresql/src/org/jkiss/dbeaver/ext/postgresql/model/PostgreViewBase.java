@@ -177,6 +177,12 @@ public abstract class PostgreViewBase extends PostgreTableReal implements DBSVie
     }
 
     @Override
+    public void invalidateRelatedCaches() {
+        this.source = null;
+        super.invalidateRelatedCaches();
+    }
+
+    @Override
     public DBSObject refreshObject(@NotNull DBRProgressMonitor monitor) throws DBException {
         this.source = null;
         return super.refreshObject(monitor);

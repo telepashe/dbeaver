@@ -498,19 +498,37 @@ public class PostgreSchema implements
     @Override
     public synchronized DBSObject refreshObject(@NotNull DBRProgressMonitor monitor)
         throws DBException {
+        invalidateAllCaches();
+
+        PostgreSchema schema = database.schemaCache.refreshObject(monitor, database, this);
+        database.cacheDataTypes(monitor, true);
+        return schema;
+    }
+
+    /**
+     * Clears every cached metadata collection of this schema (tables, views, procedures, constraints,
+     * indexes, extensions, aggregates, data types and cached privileges). The following access to any of them
+     * re-reads the data from the database.
+     */
+    public synchronized void invalidateAllCaches() {
         extensionCache.clearCache();
+        aggregateCache.clearCache();
         tableCache.clearCache();
         constraintCache.clearCache();
         proceduresCache.clearCache();
         if (indexCache != null) {
             indexCache.clearCache();
         }
+        dataTypeCache.clearCache();
         defaultPrivileges = null;
         hasStatistics = false;
+    }
 
-        PostgreSchema schema = database.schemaCache.refreshObject(monitor, database, this);
-        database.cacheDataTypes(monitor, true);
-        return schema;
+    /**
+     * Clears cached default privileges of this schema. They are re-read from the database on the next use.
+     */
+    public synchronized void invalidatePrivilegeCache() {
+        defaultPrivileges = null;
     }
 
     @Override
@@ -839,6 +857,35 @@ public class PostgreSchema implements
         protected TableCache() {
             super("relname");
             setListOrderComparator(DBUtils.nameComparator());
+        }
+
+        /**
+         * Reloads the relation metadata (including relacl/acl, description, persistence and DDL related flags)
+         * into the existing instance. Unlike the default cache implementation this also works when the schema
+         * cache is only partially loaded, so open editors and navigator nodes see fresh privileges and DDL
+         * without reconnecting.
+         */
+        @Override
+        public PostgreTableBase refreshObject(
+            @NotNull DBRProgressMonitor monitor,
+            @NotNull PostgreTableContainer owner,
+            @NotNull PostgreTableBase oldObject
+        ) throws DBException {
+            String objectName = oldObject.getName();
+            if (oldObject instanceof DBPNamedObject2 namedObject && DBUtils.isQuotedIdentifier(oldObject.getDataSource(), objectName)) {
+                objectName = DBUtils.getUnQuotedIdentifier(oldObject.getDataSource(), objectName);
+                namedObject.setName(objectName);
+            }
+            PostgreTableBase newObject = reloadObject(monitor, owner, oldObject, null);
+            if (isChildrenCached(oldObject)) {
+                clearChildrenCache(oldObject);
+            }
+            if (newObject != null) {
+                deepCopyCachedObject(newObject, oldObject);
+            } else {
+                removeObject(oldObject, false);
+            }
+            return oldObject;
         }
 
         @Nullable
@@ -1373,6 +1420,25 @@ public class PostgreSchema implements
 
         public ProceduresCache() {
             super();
+        }
+
+        /**
+         * Reloads function/procedure metadata (body, source, ACL, parameters) into the existing instance so that
+         * open editors see a fresh DDL and fresh GRANT permissions even if the schema cache is not fully loaded.
+         */
+        @Override
+        public PostgreProcedure refreshObject(
+            @NotNull DBRProgressMonitor monitor,
+            @NotNull PostgreSchema owner,
+            @NotNull PostgreProcedure oldObject
+        ) throws DBException {
+            PostgreProcedure newObject = reloadObject(monitor, owner, oldObject, null);
+            if (newObject != null) {
+                deepCopyCachedObject(newObject, oldObject);
+            } else {
+                removeObject(oldObject, false);
+            }
+            return oldObject;
         }
 
         @NotNull

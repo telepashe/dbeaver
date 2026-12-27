@@ -1455,6 +1455,25 @@ public class PostgreDatabase extends JDBCRemoteInstance
     }
 
     public static class SchemaCache extends JDBCObjectLookupCache<PostgreDatabase, PostgreSchema> {
+        /**
+         * Reloads schema metadata (owner, description, nspacl) into the existing instance even when the
+         * cache is only partially loaded, so opened editors and navigator nodes keep seeing fresh data.
+         */
+        @Override
+        public PostgreSchema refreshObject(
+            @NotNull DBRProgressMonitor monitor,
+            @NotNull PostgreDatabase owner,
+            @NotNull PostgreSchema oldObject
+        ) throws DBException {
+            PostgreSchema newObject = reloadObject(monitor, owner, oldObject, null);
+            if (newObject != null) {
+                deepCopyCachedObject(newObject, oldObject);
+            } else {
+                removeObject(oldObject, false);
+            }
+            return oldObject;
+        }
+
         @NotNull
         @Override
         public JDBCStatement prepareLookupStatement(@NotNull JDBCSession session, @NotNull PostgreDatabase database, @Nullable PostgreSchema object, @Nullable String objectName) throws SQLException {

@@ -574,10 +574,16 @@ public abstract class PostgreTable extends PostgreTableReal
     }
 
     @Override
-    public DBSObject refreshObject(@NotNull DBRProgressMonitor monitor) throws DBException {
+    public void invalidateRelatedCaches() {
         superTables = null;
         subTables = null;
         policyCache.clearCache();
+        foreignKeys.clearCache();
+        super.invalidateRelatedCaches();
+    }
+
+    @Override
+    public DBSObject refreshObject(@NotNull DBRProgressMonitor monitor) throws DBException {
         return super.refreshObject(monitor);
     }
 

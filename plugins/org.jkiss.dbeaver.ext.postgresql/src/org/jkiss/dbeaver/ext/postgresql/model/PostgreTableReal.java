@@ -223,15 +223,25 @@ public abstract class PostgreTableReal extends PostgreTableBase implements DBPOb
     }
 
     @Override
-    public DBSObject refreshObject(@NotNull DBRProgressMonitor monitor) throws DBException {
+    public void invalidateRelatedCaches() {
         if (this.diskSpace != null && isRefreshSchemaStatisticsOnTableRefresh()) {
             // Re-read statistics on the next try
             getSchema().resetStatistics();
-            this.diskSpace = null;
         }
+        this.diskSpace = null;
         this.rowCount = null;
         this.tableRelSize = 0;
+        if (triggerCache != null) {
+            triggerCache.clearCache();
+        }
+        if (ruleCache != null) {
+            ruleCache.clearCache();
+        }
+        super.invalidateRelatedCaches();
+    }
 
+    @Override
+    public DBSObject refreshObject(@NotNull DBRProgressMonitor monitor) throws DBException {
         return super.refreshObject(monitor);
     }
 

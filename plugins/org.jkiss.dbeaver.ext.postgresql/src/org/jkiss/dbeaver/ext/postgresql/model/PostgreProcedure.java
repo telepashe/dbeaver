@@ -907,8 +907,18 @@ public class PostgreProcedure extends AbstractProcedure<PostgreDataSource, Postg
         }
     }
 
+    /**
+     * Clears cached function/procedure body and source so that the following refresh re-reads the
+     * definition (and the ACL) from the database.
+     */
+    public void invalidateCachedMetadata() {
+        this.body = null;
+        this.procSrc = null;
+    }
+
     @Override
     public DBSObject refreshObject(@NotNull DBRProgressMonitor monitor) throws DBException {
+        invalidateCachedMetadata();
         return getContainer().getProceduresCache().refreshObject(monitor, getContainer(), this);
     }
 

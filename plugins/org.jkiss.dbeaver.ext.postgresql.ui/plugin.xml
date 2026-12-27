@@ -312,6 +312,10 @@
                  name="%command.org.jkiss.dbeaver.ext.postgresql.ui.quickSearch.name"
                  description="%command.org.jkiss.dbeaver.ext.postgresql.ui.quickSearch.description"
                  categoryId="org.jkiss.dbeaver.core.database"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh"
+                 name="%command.org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh.name"
+                 description="%command.org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh.description"
+                 categoryId="org.jkiss.dbeaver.core.database"/>
     </extension>
     
     <extension point="org.eclipse.ui.handlers">
@@ -330,6 +334,32 @@
                 </with>
             </activeWhen>
         </handler>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.PostgreForceRefreshHandler">
+            <activeWhen>
+                <with variable="activePart">
+                    <or>
+                        <adapt type="org.jkiss.dbeaver.ui.navigator.INavigatorModelView"/>
+                        <adapt type="org.jkiss.dbeaver.ui.editors.IDatabaseEditor"/>
+                    </or>
+                </with>
+            </activeWhen>
+            <enabledWhen>
+                <or>
+                    <with variable="selection">
+                        <iterate operator="or">
+                            <instanceof value="org.jkiss.dbeaver.model.struct.DBSWrapper"/>
+                        </iterate>
+                    </with>
+                    <with variable="activeEditor">
+                        <adapt type="org.jkiss.dbeaver.ui.editors.IDatabaseEditor"/>
+                    </with>
+                    <with variable="activePart">
+                        <adapt type="org.jkiss.dbeaver.ui.editors.IDatabaseEditor"/>
+                    </with>
+                </or>
+            </enabledWhen>
+        </handler>
     </extension>
 
     <extension point="org.eclipse.ui.bindings">
@@ -347,6 +377,21 @@
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.quickSearch" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="CTRL+P"/>
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.quickSearch" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="M1+P"/>
 
+        <!-- Force full refresh (invalidate DDL/GRANT caches): Ctrl+Shift+F5 -->
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" contextId="org.eclipse.ui.contexts.window" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="CTRL+SHIFT+F5"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" contextId="org.eclipse.ui.contexts.window" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="CTRL+SHIFT+F5"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" contextId="org.eclipse.ui.contexts.window" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="M1+SHIFT+F5"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" contextId="org.jkiss.dbeaver.ui.context.navigator" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="CTRL+SHIFT+F5"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" contextId="org.jkiss.dbeaver.ui.context.navigator" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="CTRL+SHIFT+F5"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh" contextId="org.jkiss.dbeaver.ui.context.navigator" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="M1+SHIFT+F5"/>
+    </extension>
+
+    <extension point="org.eclipse.ui.menus">
+        <menuContribution allPopups="false" locationURI="popup:org.eclipse.ui.popup.any?after=navigator_additions">
+            <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh">
+                <visibleWhen checkEnabled="true"/>
+            </command>
+        </menuContribution>
     </extension>
 
     

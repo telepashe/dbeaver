@@ -257,14 +257,26 @@ public abstract class PostgreTableBase extends JDBCTable<PostgreDataSource, Post
         return null;
     }
 
-    @Override
-    public DBSObject refreshObject(@NotNull DBRProgressMonitor monitor) throws DBException
+    /**
+     * Clears every cached metadata collection related to this relation (columns, constraints, indexes,
+     * triggers, rules, policies and the cached ACL/DDL). A following refresh re-reads all of them from the database.
+     */
+    public void invalidateRelatedCaches()
     {
         PostgreSchema schema = getContainer().getSchema();
         schema.getConstraintCache().clearObjectCache(this);
         if (schema.getIndexCache() != null) {
             schema.getIndexCache().clearObjectCache(this);
+            schema.getIndexCache().setFullCache(false);
         }
+        schema.getTableCache().clearChildrenCache(this);
+    }
+
+    @Override
+    public DBSObject refreshObject(@NotNull DBRProgressMonitor monitor) throws DBException
+    {
+        PostgreSchema schema = getContainer().getSchema();
+        invalidateRelatedCaches();
         return schema.getTableCache().refreshObject(monitor, schema, this);
     }
 
