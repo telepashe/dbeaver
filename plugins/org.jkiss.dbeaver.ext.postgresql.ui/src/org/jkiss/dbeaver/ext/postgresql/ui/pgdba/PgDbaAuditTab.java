@@ -1154,7 +1154,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         final String depQualified = PgDbaSql.qualified(stat.schema, depName);
 
         try {
-            final String[] results = UIUtils.runWithDialog(monitor -> buildTableDeprecation(target, stat, rename, stamp, depName, qualified, depQualified));
+            final String[] results = UIUtils.runWithDialog(monitor -> buildTableDeprecation(monitor, target, stat, rename, stamp, depName, qualified, depQualified));
             // results[0] = execute SQL, results[1] = rollback SQL
             String rollbackPath = writeRollback(stamp, stat.schema + "." + stat.name, results[1]);
             boolean executed = PgDbaOps.confirmAndExecute(root.getShell(), target,
@@ -1294,8 +1294,8 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         final String depSignature = PgDbaSql.qualified(stat.schema, depName) + "(" + stat.identityArgs + ")";
 
         try {
-            final String[] results = UIUtils.runWithDialog(monitor -> buildFunctionDeprecation(target, stat, rename, stamp, depName, fnSignature, depSignature));
-            Path rollbackFile = writeRollback(stamp, stat.schema + "." + stat.name + "(" + stat.identityArgs + ")", results[1]);
+            final String[] results = UIUtils.runWithDialog(monitor -> buildFunctionDeprecation(monitor, target, stat, rename, stamp, depName, fnSignature, depSignature));
+            String rollbackFile = writeRollback(stamp, stat.schema + "." + stat.name + "(" + stat.identityArgs + ")", results[1]);
             boolean executed = PgDbaOps.confirmAndExecute(root.getShell(), target,
                 rename ? "소프트 디프리케이트(이름 변경) — " + stat.qualifiedName() : "소프트 디프리케이트(권한 회수) — " + stat.qualifiedName(),
                 results[0],

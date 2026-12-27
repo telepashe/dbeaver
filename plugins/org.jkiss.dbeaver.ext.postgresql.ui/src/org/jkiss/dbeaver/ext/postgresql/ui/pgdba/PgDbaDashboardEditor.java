@@ -40,6 +40,7 @@ import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreDataSource;
 import org.jkiss.dbeaver.model.runtime.AbstractJob;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
+import org.jkiss.dbeaver.ui.IRefreshablePart;
 import org.jkiss.dbeaver.ui.UIUtils;
 import org.jkiss.dbeaver.ui.editors.SinglePageDatabaseEditor;
 
@@ -183,7 +184,7 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         for (FontData fd : data) {
             fd.setStyle(SWT.BOLD);
         }
-        Font bold = new Font(base.getDisplay(), data);
+        Font bold = new Font(badgeLabel.getDisplay(), data);
         badgeLabel.setFont(bold);
         badgeLabel.addListener(SWT.Dispose, e -> bold.dispose());
         badgeLabel.setText("연결 대기");
@@ -567,6 +568,12 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         if (topComposite != null && !topComposite.isDisposed()) {
             topComposite.setFocus();
         }
+    }
+
+    @Override
+    public IRefreshablePart.RefreshResult refreshPart(Object source, boolean force) {
+        doRefresh(true);
+        return IRefreshablePart.RefreshResult.REFRESHED;
     }
 
     @Override
