@@ -171,6 +171,12 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         lastRefreshLabel.setLayoutData(lastData);
         lastRefreshLabel.setText("마지막 갱신: -");
 
+        Button shortcutsButton = new Button(row1, SWT.PUSH);
+        shortcutsButton.setText(PgDbaShortcutsDialog.buttonLabel());
+        shortcutsButton.setToolTipText(PgDbaShortcutsDialog.buttonTooltip());
+        shortcutsButton.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, false, false));
+        shortcutsButton.addListener(SWT.Selection, e -> openShortcutsDialog());
+
         Composite row2 = new Composite(header, SWT.NONE);
         row2.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
         GridLayout row2Layout = new GridLayout(3, false);
@@ -317,6 +323,22 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
             if (dataSources.get(i) == selected) {
                 dataSourceCombo.select(i);
                 return;
+            }
+        }
+    }
+
+    private void openShortcutsDialog() {
+        try {
+            new PgDbaShortcutsDialog(getSite().getShell()).open();
+        } catch (Throwable e) {
+            log.error("Error opening PG DBA shortcuts dialog", e);
+            try {
+                MessageDialog.openError(
+                    getSite().getShell(),
+                    PgDbaShortcutsDialog.buttonLabel(),
+                    "단축키 안내를 표시하지 못했습니다: " + message(e));
+            } catch (Throwable ignored) {
+                // Nothing else to show
             }
         }
     }
