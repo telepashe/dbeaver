@@ -16,7 +16,6 @@
  */
 package org.jkiss.dbeaver.ext.postgresql.ui.navigation;
 
-import org.eclipse.core.runtime.CoreException;
 import org.eclipse.jface.text.IDocument;
 import org.eclipse.jface.text.ITextSelection;
 import org.eclipse.jface.viewers.ISelection;
@@ -108,7 +107,7 @@ public final class PostgreGoToDefinitionSupport {
         }
         try {
             return provider.getDocument(input);
-        } catch (CoreException e) {
+        } catch (RuntimeException e) {
             log.debug("Can't get document of text editor", e);
             return null;
         }
