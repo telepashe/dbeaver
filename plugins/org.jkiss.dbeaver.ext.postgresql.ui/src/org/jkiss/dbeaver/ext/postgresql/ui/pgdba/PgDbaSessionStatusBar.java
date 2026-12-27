@@ -110,13 +110,15 @@ public final class PgDbaSessionStatusBar {
     private volatile int generation;
     private volatile boolean disposed;
 
-    private final Runnable pendingRefresh = () -> {
+    private final Runnable pendingRefresh = this::onPendingRefresh;
+
+    private void onPendingRefresh() {
         timerScheduled = false;
         if (control.isDisposed()) {
             return;
         }
         startRefreshJob();
-    };
+    }
 
     PgDbaSessionStatusBar(@NotNull SQLEditor editor, @NotNull Composite parent) {
         this.editor = editor;
@@ -357,12 +359,13 @@ public final class PgDbaSessionStatusBar {
             @NotNull
             @Override
             protected IStatus run(@NotNull DBRProgressMonitor monitor) {
-                SessionStatusData data;
+                SessionStatusData queried;
                 try {
-                    data = querySessionStatus(monitor);
+                    queried = querySessionStatus(monitor);
                 } catch (Throwable e) {
-                    data = SessionStatusData.unavailable(safeMessage(e));
+                    queried = SessionStatusData.unavailable(safeMessage(e));
                 }
+                final SessionStatusData data = queried;
                 try {
                     if (requestGeneration == generation && !control.isDisposed() && !disposed) {
                         UIUtils.syncExec(() -> applyData(data));
