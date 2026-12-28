@@ -235,6 +235,44 @@ public final class PgDbaLocalStore {
         return rootDir().resolve(PgDbaConstants.SNAPSHOT_DIR).resolve(safeName(connId)).resolve(safeName(database));
     }
 
+    /**
+     * Buffer cache snapshots (pg_buffercache hot relation list taken before a DB upgrade) stored directly under
+     * {@code <workspace>/.dbeaver-pg-lite/buffercache-<db>-<timestamp>.json}.
+     */
+    @NotNull
+    public static List<Path> listBufferCacheSnapshots(@Nullable String database) {
+        List<Path> files = new ArrayList<>();
+        Path dir = rootDir();
+        if (database == null || database.isBlank() || !Files.isDirectory(dir)) {
+            return files;
+        }
+        String prefix = PgDbaConstants.BUFFERCACHE_PREFIX + safeName(database) + "-";
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, prefix + "*.json")) {
+            for (Path file : stream) {
+                files.add(file);
+            }
+        } catch (IOException e) {
+            log.error("Can't list buffer cache snapshots in " + dir, e);
+        }
+        files.sort(Comparator.comparing(p -> p.getFileName().toString()));
+        return files;
+    }
+
+    @NotNull
+    public static Path saveBufferCacheSnapshot(@NotNull String database, @NotNull String json) throws IOException {
+        Path dir = rootDir();
+        Files.createDirectories(dir);
+        String base = PgDbaConstants.BUFFERCACHE_PREFIX + safeName(database) + "-" + FILE_STAMP.format(LocalDateTime.now());
+        Path file = dir.resolve(base + ".json");
+        int suffix = 1;
+        while (Files.exists(file)) {
+            file = dir.resolve(base + "-" + suffix + ".json");
+            suffix++;
+        }
+        Files.writeString(file, json, StandardCharsets.UTF_8);
+        return file;
+    }
+
     @NotNull
     public static List<Path> listSnapshots(@NotNull String connId, @NotNull String database) {
         Path dir = snapshotsDir(connId, database);

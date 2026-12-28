@@ -368,6 +368,10 @@
                  name="%command.pgdba.open.audit.name"
                  description="%command.pgdba.open.audit.description"
                  categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.buffercache"
+                 name="%command.pgdba.open.buffercache.name"
+                 description="%command.pgdba.open.buffercache.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
         <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.safeDdl"
                  name="%command.pgdba.safeDdl.name"
                  description="%command.pgdba.safeDdl.description"
@@ -394,6 +398,8 @@
         <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.sqlstats"
                  class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaOpenDashboardHandler"/>
         <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.audit"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaOpenDashboardHandler"/>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.buffercache"
                  class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaOpenDashboardHandler"/>
         <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.safeDdl"
                  class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaSafeDdlHandler">
@@ -616,6 +622,7 @@
                 <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.locks" id="pgdba.open.locks"/>
                 <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.sqlstats" id="pgdba.open.sqlstats"/>
                 <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.audit" id="pgdba.open.audit"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.open.buffercache" id="pgdba.open.buffercache"/>
                 <separator name="pgdba.tools" visible="true"/>
                 <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.quickSearch" id="pgdba.tools.quickSearch"/>
                 <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" id="pgdba.tools.goToDefinition"/>

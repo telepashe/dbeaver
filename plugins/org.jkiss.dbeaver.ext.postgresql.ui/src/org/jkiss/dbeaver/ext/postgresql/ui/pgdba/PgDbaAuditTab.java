@@ -46,8 +46,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Tab 5 — 미사용 테이블/함수 스냅샷 감사(로컬 JSON 델타) · 영향도 · 소프트 디프리케이트(+롤백 SQL 저장) ·
- * 용량 회수 리포트 · 보안 Lint.
+ * Tab 5 — 미사용 테이블/함수 스냅샷 감사(로컬 JSON 델타) · 영향도 · 정리용 샘플 SQL(복사 전용) ·
+ * 용량 회수 리포트 · 보안 Lint. 조회 전용(SELECT) + 로컬 JSON 저장만 수행한다.
  */
 public class PgDbaAuditTab extends PgDbaAbstractTab {
 
@@ -78,16 +78,19 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
     private Label bannerLabel;
     private Label snapshotLabel;
     private Button captureButton;
+    private Button compareButton;
+    private Button lintButton;
     private Button reportButton;
     private Button autoCaptureButton;
+    private CTabFolder innerFolder;
+    private CTabItem lintFolderItem;
 
     // table tab
     private Text tableFilterText;
     private Combo tableGradeCombo;
     private Table tableGrid;
     private Text tableImpactText;
-    private Button tableRevokeButton;
-    private Button tableRenameButton;
+    private Button tableSampleButton;
     private final List<PgDbaSnapshot.TableGrade> tableGrades = new ArrayList<>();
     private final List<PgDbaSnapshot.TableGrade> visibleTableGrades = new ArrayList<>();
 
@@ -96,8 +99,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
     private Combo funcGradeCombo;
     private Table funcGrid;
     private Text funcImpactText;
-    private Button funcRevokeButton;
-    private Button funcRenameButton;
+    private Button funcSampleButton;
     private final List<PgDbaSnapshot.FunctionGrade> funcGrades = new ArrayList<>();
     private final List<PgDbaSnapshot.FunctionGrade> visibleFuncGrades = new ArrayList<>();
 
@@ -114,59 +116,84 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
     protected void createContent(@NotNull Composite parent) {
         PgDbaOps.createTabBanner(parent,
             "미사용 테이블·함수 스냅샷 델타 감사 · 용량 회수 리포트 · 보안 Lint",
-            true,
-            "목록·영향도·보안 Lint 조회와 [스냅샷 저장 (지금)]·[용량 회수 리포트]·[조치 SQL 복사]는 SELECT와 로컬 JSON 저장만 수행합니다. "
-                + "실제 변경은 [권한 회수 (REVOKE)]·[이름 변경 (_dep_...)](테이블/함수) 버튼이 실행하는 REVOKE·ALTER ... RENAME DDL뿐이며, "
-                + "확인 창에서 SQL을 보여 주고 롤백 SQL을 로컬에 자동 저장합니다. 이름 변경은 호출부를 바로 깨트립니다(그게 목적).");
+            false,
+            "목록·영향도·보안 Lint 조회와 [스냅샷 저장]은 SELECT와 로컬 JSON 저장만 수행합니다. 정리용 SQL(REVOKE·RENAME)은 이 대시보드에서 실행하지 않으며 "
+                + "[정리용 샘플 SQL 보기/복사]로 생성·복사만 합니다.",
+            "불러오기 / 새로고침", () -> reload(true));
 
-        Composite header = new Composite(parent, SWT.NONE);
-        header.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout headerLayout = new GridLayout(2, false);
-        headerLayout.marginWidth = 0;
-        headerLayout.marginHeight = 0;
-        header.setLayout(headerLayout);
+        // ---------------------------------------------------------- 3-step guide
+        Composite guide = new Composite(parent, SWT.BORDER);
+        guide.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        GridLayout guideLayout = new GridLayout(1, false);
+        guideLayout.marginWidth = 8;
+        guideLayout.marginHeight = 6;
+        guideLayout.verticalSpacing = 2;
+        guide.setLayout(guideLayout);
 
-        Composite labels = new Composite(header, SWT.NONE);
-        labels.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout labelsLayout = new GridLayout(1, false);
-        labelsLayout.marginWidth = 0;
-        labelsLayout.marginHeight = 0;
-        labels.setLayout(labelsLayout);
+        Label guideTitle = new Label(guide, SWT.NONE);
+        guideTitle.setText("사용 방법 (3단계) — 스냅샷을 이 PC에 저장해 '증가량 0'으로 미사용 객체를 찾고, 보안 설정을 점검합니다.");
+        org.eclipse.swt.graphics.Font baseFont = guideTitle.getFont();
+        if (baseFont != null && !baseFont.isDisposed()) {
+            org.eclipse.swt.graphics.FontData[] fontData = baseFont.getFontData();
+            for (org.eclipse.swt.graphics.FontData fd : fontData) {
+                fd.setStyle(fd.getStyle() | SWT.BOLD);
+            }
+            org.eclipse.swt.graphics.Font bold = new org.eclipse.swt.graphics.Font(guideTitle.getDisplay(), fontData);
+            guideTitle.setFont(bold);
+            guideTitle.addListener(SWT.Dispose, e -> bold.dispose());
+        }
+        addGuideStep(guide, "1단계 [스냅샷 저장] → 오늘 테이블·함수의 스캔·호출 횟수를 이 PC의 로컬 파일(.dbeaver-pg-lite/pg-dba-snapshots)에 기록합니다. (PostgreSQL은 객체별 마지막 사용 시각을 저장하지 않습니다)");
+        addGuideStep(guide, "2단계 [스냅샷 비교] → 며칠/몇 주 뒤 새 스냅샷과 비교해 그동안 스캔·호출 증가량이 0인 미사용 후보를 추출합니다 (최소 관측 기간 이상 쌓이면 판정).");
+        addGuideStep(guide, "3단계 [보안 Lint 점검] → superuser/PUBLIC EXECUTE 권한, SECURITY DEFINER search_path, 확장 버전, autovacuum off, PK 없음 등 취약 설정을 점검합니다 (SELECT 전용).");
 
-        bannerLabel = new Label(labels, SWT.WRAP);
-        GridData bannerData = new GridData(GridData.FILL_HORIZONTAL);
-        bannerData.widthHint = 600;
-        bannerLabel.setLayoutData(bannerData);
-        bannerLabel.setText("불러오는 중...");
-
-        snapshotLabel = new Label(labels, SWT.WRAP);
-        GridData snapData = new GridData(GridData.FILL_HORIZONTAL);
-        snapData.widthHint = 600;
-        snapshotLabel.setLayoutData(snapData);
-        snapshotLabel.setText("");
-
-        Composite buttons = new Composite(header, SWT.NONE);
-        GridLayout buttonsLayout = new GridLayout(1, false);
+        // ---------------------------------------------------------- step buttons
+        Composite buttons = new Composite(parent, SWT.NONE);
+        buttons.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        GridLayout buttonsLayout = new GridLayout(6, false);
         buttonsLayout.marginWidth = 0;
         buttonsLayout.marginHeight = 0;
         buttons.setLayout(buttonsLayout);
 
         captureButton = new Button(buttons, SWT.PUSH);
-        captureButton.setText("스냅샷 저장 (지금)");
-        captureButton.setToolTipText("현재 통계를 로컬 JSON 스냅샷으로 저장하고 이전 기준선 스냅샷과 비교합니다 (SELECT만 수행)");
+        captureButton.setText("스냅샷 저장");
+        captureButton.setToolTipText("1단계 — 조회 전용(SELECT)으로 현재 통계를 읽어 로컬 JSON 스냅샷으로 저장하고 이전 기준선 스냅샷과 비교합니다.");
         captureButton.addListener(SWT.Selection, e -> captureNow());
+
+        compareButton = new Button(buttons, SWT.PUSH);
+        compareButton.setText("스냅샷 비교");
+        compareButton.setToolTipText("2단계 — 조회 전용(SELECT). 저장된 스냅샷들을 다시 읽어 최신/기준선과 비교해 미사용 후보(증가량 0)를 다시 추출합니다. 새 스냅샷을 저장하지 않습니다.");
+        compareButton.addListener(SWT.Selection, e -> reload(true));
+
+        lintButton = new Button(buttons, SWT.PUSH);
+        lintButton.setText("보안 Lint 점검");
+        lintButton.setToolTipText("3단계 — 조회 전용(SELECT). 보안 Lint 결과를 조회해 [보안 Lint] 탭에 표시합니다.");
+        lintButton.addListener(SWT.Selection, e -> runLintCheck());
 
         reportButton = new Button(buttons, SWT.PUSH);
         reportButton.setText("용량 회수 리포트");
         reportButton.setToolTipText("조회 전용(SELECT) — 미사용 테이블·함수와 크기를 Markdown 표로 정리해 보여 줍니다 (복사 전용, 변경 없음).");
         reportButton.addListener(SWT.Selection, e -> showReclaimReport());
 
+        new Label(buttons, SWT.NONE).setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+
         autoCaptureButton = new Button(buttons, SWT.CHECK);
-        autoCaptureButton.setText("자동 스냅샷 (1일 1회, 연결 시)");
-        autoCaptureButton.setToolTipText("끄면 수동 전용 — '스냅샷 저장' 버튼으로만 캡처합니다.");
+        autoCaptureButton.setText("자동 스냅샷 (1일 1회, 첫 조회 시)");
+        autoCaptureButton.setToolTipText("끄면 수동 전용 — [스냅샷 저장] 버튼으로만 저장합니다. 켜면 하루 첫 조회 때 자동으로 저장합니다.");
         autoCaptureButton.addListener(SWT.Selection, e -> onAutoCaptureToggled());
 
-        CTabFolder innerFolder = new CTabFolder(parent, SWT.TOP | SWT.FLAT);
+        bannerLabel = new Label(parent, SWT.WRAP);
+        GridData bannerData = new GridData(GridData.FILL_HORIZONTAL);
+        bannerData.widthHint = 600;
+        bannerLabel.setLayoutData(bannerData);
+        bannerLabel.setText(IDLE_STATUS);
+
+        snapshotLabel = new Label(parent, SWT.WRAP);
+        GridData snapData = new GridData(GridData.FILL_HORIZONTAL);
+        snapData.widthHint = 600;
+        snapshotLabel.setLayoutData(snapData);
+        snapshotLabel.setText("1단계 [스냅샷 저장]으로 오늘 기준선을 만들고, 며칠·몇 주 뒤 2단계 [스냅샷 비교]로 미사용 후보를 확인하세요. 3단계 [보안 Lint 점검]은 바로 실행해도 됩니다.");
+
+        innerFolder = new CTabFolder(parent, SWT.TOP | SWT.FLAT);
         innerFolder.setLayoutData(new GridData(GridData.FILL_BOTH));
         innerFolder.setSimple(true);
 
@@ -178,10 +205,25 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         funcItem.setText("미사용 함수 (스냅샷 델타)");
         funcItem.setControl(createFuncAuditComposite(innerFolder));
 
-        CTabItem lintItem = new CTabItem(innerFolder, SWT.NONE);
-        lintItem.setText("보안 Lint");
-        lintItem.setControl(createLintComposite(innerFolder));
+        lintFolderItem = new CTabItem(innerFolder, SWT.NONE);
+        lintFolderItem.setText("보안 Lint");
+        lintFolderItem.setControl(createLintComposite(innerFolder));
         innerFolder.setSelection(0);
+    }
+
+    private static void addGuideStep(@NotNull Composite parent, @NotNull String text) {
+        Label step = new Label(parent, SWT.WRAP);
+        GridData data = new GridData(GridData.FILL_HORIZONTAL);
+        data.widthHint = 760;
+        step.setLayoutData(data);
+        step.setText(text);
+    }
+
+    private void runLintCheck() {
+        if (innerFolder != null && !innerFolder.isDisposed() && lintFolderItem != null) {
+            innerFolder.setSelection(lintFolderItem);
+        }
+        reload(true);
     }
 
     private Composite createTableAuditComposite(@NotNull Composite parent) {
@@ -193,7 +235,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
         Composite toolbar = new Composite(composite, SWT.NONE);
         toolbar.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout toolbarLayout = new GridLayout(8, false);
+        GridLayout toolbarLayout = new GridLayout(5, false);
         toolbarLayout.marginWidth = 0;
         toolbarLayout.marginHeight = 0;
         toolbar.setLayout(toolbarLayout);
@@ -212,15 +254,10 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
         new Label(toolbar, SWT.NONE).setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
 
-        tableRevokeButton = new Button(toolbar, SWT.PUSH);
-        tableRevokeButton.setText("권한 회수 (REVOKE)");
-        tableRevokeButton.setToolTipText("변경 실행(DDL) — REVOKE ALL ON TABLE ... FROM PUBLIC/권한자. 확인 창에서 실행될 SQL을 보여 주고, 롤백 SQL은 로컬에 자동 저장합니다.");
-        tableRevokeButton.addListener(SWT.Selection, e -> deprecateSelectedTable(false));
-
-        tableRenameButton = new Button(toolbar, SWT.PUSH);
-        tableRenameButton.setText("이름 변경 (_dep_...)");
-        tableRenameButton.setToolTipText("변경 실행(DDL) — ALTER TABLE ... RENAME TO _dep_YYYYMMDD_... . 확인 창에서 실행될 SQL을 보여 주고, 롤백 SQL은 로컬에 자동 저장합니다. 호출부가 즉시 깨집니다.");
-        tableRenameButton.addListener(SWT.Selection, e -> deprecateSelectedTable(true));
+        tableSampleButton = new Button(toolbar, SWT.PUSH);
+        tableSampleButton.setText("정리용 샘플 SQL 보기/복사");
+        tableSampleButton.setToolTipText("조회·복사 전용(자동 실행 없음) — 선택한 미사용 후보 테이블을 정리하기 위한 REVOKE(권한 회수)와 _dep_ 이름 변경 샘플 SQL을 만들어 보여 주고 복사만 합니다. 실제 실행은 SQL 에디터나 Safe DDL Runner에서 하세요.");
+        tableSampleButton.addListener(SWT.Selection, e -> showTableCleanupSample());
 
         tableGrid = new Table(composite, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
         tableGrid.setLayoutData(new GridData(GridData.FILL_BOTH));
@@ -254,7 +291,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
         Composite toolbar = new Composite(composite, SWT.NONE);
         toolbar.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout toolbarLayout = new GridLayout(8, false);
+        GridLayout toolbarLayout = new GridLayout(5, false);
         toolbarLayout.marginWidth = 0;
         toolbarLayout.marginHeight = 0;
         toolbar.setLayout(toolbarLayout);
@@ -273,15 +310,10 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
         new Label(toolbar, SWT.NONE).setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
 
-        funcRevokeButton = new Button(toolbar, SWT.PUSH);
-        funcRevokeButton.setText("권한 회수 (REVOKE EXECUTE)");
-        funcRevokeButton.setToolTipText("변경 실행(DDL) — REVOKE EXECUTE ON FUNCTION ... FROM PUBLIC/권한자. 확인 창에서 실행될 SQL을 보여 주고, 롤백 SQL은 로컬에 자동 저장합니다.");
-        funcRevokeButton.addListener(SWT.Selection, e -> deprecateSelectedFunction(false));
-
-        funcRenameButton = new Button(toolbar, SWT.PUSH);
-        funcRenameButton.setText("이름 변경 (_dep_...)");
-        funcRenameButton.setToolTipText("변경 실행(DDL) — ALTER FUNCTION ... RENAME TO _dep_YYYYMMDD_... . 호출부가 깨지는 대신 사용 여부를 바로 알 수 있습니다. 확인 창에서 SQL을 보여 주고 롤백 SQL을 저장합니다.");
-        funcRenameButton.addListener(SWT.Selection, e -> deprecateSelectedFunction(true));
+        funcSampleButton = new Button(toolbar, SWT.PUSH);
+        funcSampleButton.setText("정리용 샘플 SQL 보기/복사");
+        funcSampleButton.setToolTipText("조회·복사 전용(자동 실행 없음) — 선택한 미사용 후보 함수를 정리하기 위한 REVOKE EXECUTE(권한 회수)와 _dep_ 이름 변경 샘플 SQL을 만들어 보여 주고 복사만 합니다. 실제 실행은 SQL 에디터나 Safe DDL Runner에서 하세요.");
+        funcSampleButton.addListener(SWT.Selection, e -> showFunctionCleanupSample());
 
         funcGrid = new Table(composite, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
         funcGrid.setLayoutData(new GridData(GridData.FILL_BOTH));
@@ -423,7 +455,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
                     captured = true;
                     note = "스냅샷 저장: " + file.getFileName();
                 } else {
-                    note = "수동 전용 — 스냅샷을 저장하지 않았습니다. '스냅샷 저장 (지금)'을 눌러 기준선을 만드세요.";
+                    note = "수동 전용 — 스냅샷을 저장하지 않았습니다. '스냅샷 저장'을 눌러 기준선을 만드세요.";
                 }
             } catch (Exception e) {
                 note = "스냅샷 캡처 실패: " + e.getMessage();
@@ -480,7 +512,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
                 .append(" — 스냅샷을 꾸준히 저장하면(예: 매일/매주) 델타로 미사용을 판정합니다.");
         }
         if (count == 0) {
-            text.append("\n아직 스냅샷이 없습니다. '스냅샷 저장 (지금)'을 눌러 기준선을 만드세요.");
+            text.append("\n아직 스냅샷이 없습니다. '스냅샷 저장'을 눌러 기준선을 만드세요.");
         }
         return text.toString();
     }
@@ -688,6 +720,51 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
             + (capturedNow ? " (" + captureNote + ")" : ""), false);
     }
 
+    @Override
+    protected void onTargetReset() {
+        synchronized (this) {
+            comparison = new PgDbaSnapshot.Comparison();
+            snapshots = new ArrayList<>();
+            lintRows = new ArrayList<>();
+            tableGrades.clear();
+            funcGrades.clear();
+            visibleTableGrades.clear();
+            visibleFuncGrades.clear();
+            bannerText = "";
+            snapshotInfoText = "";
+            databaseSizeBytes = 0;
+            capturedNow = false;
+            captureNote = "";
+        }
+        impactCache.clear();
+        if (bannerLabel != null && !bannerLabel.isDisposed()) {
+            bannerLabel.setText(IDLE_STATUS);
+        }
+        if (snapshotLabel != null && !snapshotLabel.isDisposed()) {
+            snapshotLabel.setText("1단계 [스냅샷 저장]으로 오늘 기준선을 만들고, 며칠·몇 주 뒤 2단계 [스냅샷 비교]로 미사용 후보를 확인하세요. 3단계 [보안 Lint 점검]은 바로 실행해도 됩니다.");
+        }
+        if (tableGrid != null && !tableGrid.isDisposed()) {
+            tableGrid.removeAll();
+        }
+        if (funcGrid != null && !funcGrid.isDisposed()) {
+            funcGrid.removeAll();
+        }
+        if (lintGrid != null && !lintGrid.isDisposed()) {
+            lintGrid.removeAll();
+        }
+        if (tableImpactText != null && !tableImpactText.isDisposed()) {
+            tableImpactText.setText("행을 선택하면 영향도(pg_depend + FK + 트리거 + RLS + 파티션 + prosrc + GRANT)를 표시합니다.");
+        }
+        if (funcImpactText != null && !funcImpactText.isDisposed()) {
+            funcImpactText.setText("행을 선택하면 영향도(pg_depend + 트리거 + 이벤트 트리거 + prosrc 언급 + 연산자/캐스트 + GRANT)를 표시합니다.");
+        }
+        if (lintDetailText != null && !lintDetailText.isDisposed()) {
+            lintDetailText.setText("");
+        }
+        updateTableButtons();
+        updateFuncButtons();
+    }
+
     private static int countCandidates(@NotNull List<PgDbaSnapshot.TableGrade> grades) {
         int count = 0;
         for (PgDbaSnapshot.TableGrade grade : grades) {
@@ -861,17 +938,15 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
     private void updateTableButtons() {
         boolean selected = selectedTableGrade() != null;
-        if (tableRevokeButton != null && !tableRevokeButton.isDisposed()) {
-            tableRevokeButton.setEnabled(selected);
-            tableRenameButton.setEnabled(selected);
+        if (tableSampleButton != null && !tableSampleButton.isDisposed()) {
+            tableSampleButton.setEnabled(selected);
         }
     }
 
     private void updateFuncButtons() {
         boolean selected = selectedFuncGrade() != null;
-        if (funcRevokeButton != null && !funcRevokeButton.isDisposed()) {
-            funcRevokeButton.setEnabled(selected);
-            funcRenameButton.setEnabled(selected);
+        if (funcSampleButton != null && !funcSampleButton.isDisposed()) {
+            funcSampleButton.setEnabled(selected);
         }
     }
 
@@ -1041,7 +1116,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
             for (String line : lines) {
                 text.append("• ").append(line).append("\n");
             }
-            text.append("\n참고: 위 참조가 모두 0건이어도 PL/pgSQL 본문의 동적 SQL(EXECUTE)은 탐지되지 않습니다. 소프트 디프리케이트 후 유예 기간(30~90일)을 두고 확인하세요.");
+            text.append("\n참고: 위 참조가 모두 0건이어도 PL/pgSQL 본문의 동적 SQL(EXECUTE)은 탐지되지 않습니다. 정리(권한 회수·이름 변경) 전 유예 기간(30~90일)을 두고 확인하세요.");
         } catch (Exception e) {
             text.append("영향도 조회 실패: ").append(e.getMessage());
         }
@@ -1159,7 +1234,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
     // ------------------------------------------------------ soft deprecation
 
-    private void deprecateSelectedTable(boolean rename) {
+    private void showTableCleanupSample() {
         final PgDbaSnapshot.TableGrade grade = selectedTableGrade();
         if (grade == null) {
             return;
@@ -1170,25 +1245,21 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         final String depName = "_dep_" + stamp + "_" + stat.name;
         final String qualified = PgDbaSql.qualified(stat.schema, stat.name);
         final String depQualified = PgDbaSql.qualified(stat.schema, depName);
-
         try {
-            final String[] results = UIUtils.runWithDialog(monitor -> buildTableDeprecation(monitor, target, stat, rename, stamp, depName, qualified, depQualified));
-            // results[0] = execute SQL, results[1] = rollback SQL
-            String rollbackPath = writeRollback(stamp, stat.schema + "." + stat.name, results[1]);
-            boolean executed = PgDbaOps.confirmAndExecute(root.getShell(), target,
-                rename ? "소프트 디프리케이트(이름 변경) — " + stat.qualifiedName() : "소프트 디프리케이트(권한 회수) — " + stat.qualifiedName(),
-                rename ? "DDL 변경 — ALTER TABLE ... RENAME TO _dep_... (되돌릴 수 없음)" : "DDL 변경 — REVOKE ALL ON TABLE ... (권한 회수)",
-                results[0],
-                "롤백 SQL을 저장했습니다: " + rollbackPath
-                    + "\nDDL은 데이터를 복구하지 못합니다. 필요하면 먼저 pg_dump 로 백업하세요. "
-                    + "이름 변경/권한 회수는 애플리케이션 호출부를 즉시 깨뜨릴 수 있습니다(그게 목적).",
-                60);
-            if (executed) {
-                impactCache.remove("T:" + stat.oid);
-                reload(true);
-            }
+            final String[][] results = UIUtils.runWithDialog(monitor -> new String[][]{
+                buildTableDeprecation(monitor, target, stat, false, stamp, depName, qualified, depQualified),
+                buildTableDeprecation(monitor, target, stat, true, stamp, depName, qualified, depQualified)
+            });
+            StringBuilder text = new StringBuilder();
+            text.append("-- 정리용 샘플 SQL — 자동 실행하지 않았습니다. 내용을 확인한 뒤 SQL 에디터나 Safe DDL Runner에서 직접 실행하세요.\n");
+            text.append("-- 대상: ").append(stat.qualifiedName()).append(" (").append(PgDbaSql.bytes(stat.sizeBytes)).append(")\n\n");
+            text.append("■ 1) 권한 회수 (REVOKE) 샘플\n").append(results[0][0]).append("\n");
+            text.append("■ 2) 이름 변경 (_dep_ 접두어) 샘플 — 호출부가 즉시 깨질 수 있습니다(그게 목적)\n").append(results[1][0]).append("\n");
+            text.append("■ 참고) 권한 회수안의 롤백 SQL\n").append(results[0][1]).append("\n");
+            new PgDbaDialogs.TextDialog(root.getShell(), "정리용 샘플 SQL — " + stat.qualifiedName(),
+                "복사해 SQL 에디터나 Safe DDL Runner에서 실행하세요. 이 대시보드는 DDL을 실행하지 않습니다.", text.toString(), true).open();
         } catch (Exception e) {
-            MessageDialog.openError(root.getShell(), "소프트 디프리케이트", String.valueOf(e.getMessage()));
+            MessageDialog.openError(root.getShell(), "정리용 샘플 SQL", String.valueOf(e.getMessage()));
         }
     }
 
@@ -1212,7 +1283,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
             .append(target.database.getName()).append(" -t ").append(stat.schema).append(".").append(stat.name)
             .append(" -Fc -f ").append(stat.schema).append(".").append(stat.name).append(".dump\n\n");
 
-        try (PgDbaQueryService.DbSession session = PgDbaQueryService.open(monitor, target.database, "소프트 디프리케이트 준비")) {
+        try (PgDbaQueryService.DbSession session = PgDbaQueryService.open(monitor, target.database, "정리용 샘플 SQL 준비")) {
             int timeoutMs = editor.getQueryTimeoutMs();
             // grants (aclexplode)
             PgDbaQueryService.Table grants = session.query(
@@ -1300,7 +1371,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         return new String[]{exec.toString(), rollback.toString()};
     }
 
-    private void deprecateSelectedFunction(boolean rename) {
+    private void showFunctionCleanupSample() {
         final PgDbaSnapshot.FunctionGrade grade = selectedFuncGrade();
         if (grade == null) {
             return;
@@ -1311,23 +1382,21 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         final String depName = "_dep_" + stamp + "_" + stat.name;
         final String fnSignature = PgDbaSql.qualified(stat.schema, stat.name) + "(" + stat.identityArgs + ")";
         final String depSignature = PgDbaSql.qualified(stat.schema, depName) + "(" + stat.identityArgs + ")";
-
         try {
-            final String[] results = UIUtils.runWithDialog(monitor -> buildFunctionDeprecation(monitor, target, stat, rename, stamp, depName, fnSignature, depSignature));
-            String rollbackFile = writeRollback(stamp, stat.schema + "." + stat.name + "(" + stat.identityArgs + ")", results[1]);
-            boolean executed = PgDbaOps.confirmAndExecute(root.getShell(), target,
-                rename ? "소프트 디프리케이트(이름 변경) — " + stat.qualifiedName() : "소프트 디프리케이트(권한 회수) — " + stat.qualifiedName(),
-                rename ? "DDL 변경 — ALTER FUNCTION ... RENAME TO _dep_... (되돌릴 수 없음)" : "DDL 변경 — REVOKE EXECUTE ON FUNCTION ... (권한 회수)",
-                results[0],
-                "롤백 SQL을 저장했습니다: " + rollbackFile
-                    + "\n함수 REVOKE는 트리거 실행을 막지 못하고, 이름 변경은 호출부를 즉시 깨뜨립니다(그게 목적). 유예 기간을 두고 확인하세요.",
-                60);
-            if (executed) {
-                impactCache.remove("F:" + stat.oid);
-                reload(true);
-            }
+            final String[][] results = UIUtils.runWithDialog(monitor -> new String[][]{
+                buildFunctionDeprecation(monitor, target, stat, false, stamp, depName, fnSignature, depSignature),
+                buildFunctionDeprecation(monitor, target, stat, true, stamp, depName, fnSignature, depSignature)
+            });
+            StringBuilder text = new StringBuilder();
+            text.append("-- 정리용 샘플 SQL — 자동 실행하지 않았습니다. 내용을 확인한 뒤 SQL 에디터나 Safe DDL Runner에서 직접 실행하세요.\n");
+            text.append("-- 대상: ").append(stat.qualifiedName()).append("\n\n");
+            text.append("■ 1) 권한 회수 (REVOKE EXECUTE) 샘플\n").append(results[0][0]).append("\n");
+            text.append("■ 2) 이름 변경 (_dep_ 접두어) 샘플 — 호출부가 깨지면 사용 여부를 바로 알 수 있습니다\n").append(results[1][0]).append("\n");
+            text.append("■ 참고) 권한 회수안의 롤백 SQL\n").append(results[0][1]).append("\n");
+            new PgDbaDialogs.TextDialog(root.getShell(), "정리용 샘플 SQL — " + stat.qualifiedName(),
+                "복사해 SQL 에디터나 Safe DDL Runner에서 실행하세요. 이 대시보드는 DDL을 실행하지 않습니다.", text.toString(), true).open();
         } catch (Exception e) {
-            MessageDialog.openError(root.getShell(), "소프트 디프리케이트", String.valueOf(e.getMessage()));
+            MessageDialog.openError(root.getShell(), "정리용 샘플 SQL", String.valueOf(e.getMessage()));
         }
     }
 
@@ -1346,7 +1415,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         StringBuilder rollback = new StringBuilder();
         rollback.append("-- 롤백 SQL — ").append(stat.qualifiedName()).append(" (생성 ").append(PgDbaSql.nowText())
             .append(", 모드 ").append(rename ? "RENAME" : "REVOKE").append(")\n\n");
-        try (PgDbaQueryService.DbSession session = PgDbaQueryService.open(monitor, target.database, "소프트 디프리케이트 준비")) {
+        try (PgDbaQueryService.DbSession session = PgDbaQueryService.open(monitor, target.database, "정리용 샘플 SQL 준비")) {
             int timeoutMs = editor.getQueryTimeoutMs();
             try {
                 PgDbaQueryService.Table def = session.query(
@@ -1414,12 +1483,6 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
             }
         }
         return new String[]{exec.toString(), rollback.toString()};
-    }
-
-    @NotNull
-    private String writeRollback(@NotNull String stamp, @NotNull String baseName, @NotNull String rollbackSql) throws IOException {
-        Path file = PgDbaLocalStore.saveRollback(stamp, baseName, rollbackSql);
-        return file.toString();
     }
 
     // ----------------------------------------------------------- reclaim report

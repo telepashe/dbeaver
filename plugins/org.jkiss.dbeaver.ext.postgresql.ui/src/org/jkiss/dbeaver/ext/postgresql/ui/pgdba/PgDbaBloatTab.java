@@ -96,8 +96,8 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
     // dead tab
     private Table deadTable;
     private Combo sortCombo;
-    private Button vacuumButton;
-    private Button analyzeButton;
+    private Text deadDetailText;
+    private Button copyDeadSqlButton;
     private Button pgstattupleButton;
     private Button progressRefreshButton;
 
@@ -117,16 +117,17 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
     protected void createContent(@NotNull Composite parent) {
         PgDbaOps.createTabBanner(parent,
             "Dead Tuple·autovacuum 임계·XID wraparound·인덱스 건강검진·진행률 조회",
-            true,
+            false,
             "표·트리·아래 상세를 채우는 조회와 [진행률만 새로고침]·[pgstattuple_approx]·[처방 SQL 복사]는 모두 SELECT 전용입니다. "
-                + "실제 변경은 [VACUUM (VERBOSE, ANALYZE)]·[ANALYZE VERBOSE] 두 버튼이 선택한 테이블에 실행하는 유지보수 명령뿐이며, 확인 창에서 SQL을 보여 줍니다. "
-                + "행을 선택하면 아래에 상세와 처방 SQL이 표시됩니다 — 인덱스 처방 실행은 Safe DDL Runner 또는 SQL 에디터에서 하세요.");
+                + "VACUUM·ANALYZE·DROP INDEX CONCURRENTLY 등은 이 대시보드에서 실행하지 않으며, 행을 선택하면 아래에 표시되는 참고용 샘플 SQL을 복사해 "
+                + "SQL 에디터나 Safe DDL Runner에서 직접 실행하세요.",
+            "불러오기 / 새로고침", () -> reload(true));
 
         infoLabel = new Label(parent, SWT.WRAP);
         GridData infoData = new GridData(GridData.FILL_HORIZONTAL);
         infoData.widthHint = 600;
         infoLabel.setLayoutData(infoData);
-        infoLabel.setText("불러오는 중...");
+        infoLabel.setText(IDLE_STATUS);
 
         subFolder = new CTabFolder(parent, SWT.TOP | SWT.FLAT);
         subFolder.setLayoutData(new GridData(GridData.FILL_BOTH));
@@ -156,7 +157,7 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
 
         Composite toolbar = new Composite(composite, SWT.NONE);
         toolbar.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout toolbarLayout = new GridLayout(8, false);
+        GridLayout toolbarLayout = new GridLayout(6, false);
         toolbarLayout.marginWidth = 0;
         toolbarLayout.marginHeight = 0;
         toolbar.setLayout(toolbarLayout);
@@ -167,16 +168,6 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
         sortCombo.select(0);
         sortCombo.addListener(SWT.Selection, e -> populateDeadTable());
 
-        vacuumButton = new Button(toolbar, SWT.PUSH);
-        vacuumButton.setText("VACUUM (VERBOSE, ANALYZE)");
-        vacuumButton.setToolTipText("변경 실행(유지보수 명령) — 선택한 테이블에 VACUUM (VERBOSE, ANALYZE)을 실행합니다. 마지막 선택 행이 대상이며, 확인 창에서 대상 테이블·SQL을 보여 준 뒤 별도 auto-commit 세션에서 실행합니다.");
-        vacuumButton.addListener(SWT.Selection, e -> runVacuum(false));
-
-        analyzeButton = new Button(toolbar, SWT.PUSH);
-        analyzeButton.setText("ANALYZE VERBOSE");
-        analyzeButton.setToolTipText("변경 실행(통계 갱신) — 선택한 테이블에 ANALYZE VERBOSE를 실행합니다. 확인 창에서 SQL을 보여 준 뒤 별도 auto-commit 세션에서 실행합니다 (통계만 갱신, 데이터는 그대로).");
-        analyzeButton.addListener(SWT.Selection, e -> runVacuum(true));
-
         pgstattupleButton = new Button(toolbar, SWT.PUSH);
         pgstattupleButton.setText("pgstattuple_approx");
         pgstattupleButton.setToolTipText("조회 전용(SELECT) — 선택 테이블의 정확한 bloat 수치(pgstattuple 확장 설치 필요, approx는 샘플링). DB를 변경하지 않습니다.");
@@ -185,7 +176,14 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
         progressRefreshButton = new Button(toolbar, SWT.PUSH);
         progressRefreshButton.setText("진행률만 새로고침");
         progressRefreshButton.setToolTipText("조회 전용(SELECT) — pg_stat_progress_* 진행률을 다시 읽습니다.");
-        progressRefreshButton.addListener(SWT.Selection, e -> reload(false));
+        progressRefreshButton.addListener(SWT.Selection, e -> reload(true));
+
+        new Label(toolbar, SWT.NONE).setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+
+        copyDeadSqlButton = new Button(toolbar, SWT.PUSH);
+        copyDeadSqlButton.setText("처방 SQL 복사");
+        copyDeadSqlButton.setToolTipText("복사 전용(실행 안 함) — 선택한 테이블의 VACUUM · ANALYZE 참고용 샘플 SQL을 클립보드에 복사합니다.");
+        copyDeadSqlButton.addListener(SWT.Selection, e -> copyDeadSql());
 
         deadTable = new Table(composite, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
         deadTable.setLayoutData(new GridData(GridData.FILL_BOTH));
@@ -197,6 +195,14 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
         for (int i = 0; i < columns.length; i++) {
             UIUtils.createTableColumn(deadTable, SWT.LEFT, columns[i]).setWidth(widths[i]);
         }
+        deadTable.addListener(SWT.Selection, e -> showDeadDetail());
+
+        deadDetailText = new Text(composite, SWT.MULTI | SWT.READ_ONLY | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
+        GridData deadDetailData = new GridData(GridData.FILL_HORIZONTAL);
+        deadDetailData.heightHint = 95;
+        deadDetailText.setLayoutData(deadDetailData);
+        UIUtils.applyMonospaceFont(deadDetailText);
+        deadDetailText.setText("행을 선택하면 이 테이블을 위한 VACUUM · ANALYZE 참고용 샘플 SQL이 표시됩니다 (대시보드에서 실행하지 않음).");
         return composite;
     }
 
@@ -270,28 +276,55 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
         return data instanceof DeadRow row ? row : null;
     }
 
-    private void runVacuum(boolean analyzeOnly) {
-        DeadRow row = selectedDeadRow();
+    @NotNull
+    private String buildDeadSampleSql(@Nullable DeadRow row) {
         if (row == null) {
-            MessageDialog.openInformation(root.getShell(), "Vacuum", "테이블을 먼저 선택하세요.");
-            return;
-        }
-        PgDbaServerInfo info = serverInfo;
-        if (info != null && !info.isWriter()) {
-            MessageDialog.openWarning(root.getShell(), "Vacuum", "Reader(복구 중) 연결에서는 VACUUM/ANALYZE를 실행할 수 없습니다.");
-            return;
+            return "";
         }
         String qualified = PgDbaSql.qualified(row.schema, row.table);
-        String sql = analyzeOnly ? "ANALYZE VERBOSE " + qualified + ";" : "VACUUM (VERBOSE, ANALYZE) " + qualified + ";";
-        String warning = analyzeOnly
-            ? "ANALYZE는 통계만 갱신합니다."
-            : "VACUUM은 트랜잭션 블록 안에서 실행할 수 없어 별도 auto-commit 세션에서 실행합니다. 장시간 트랜잭션·유휴 슬롯이 있으면 dead 튜플이 회수되지 않을 수 있습니다.";
-        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), requireTarget(), analyzeOnly ? "ANALYZE" : "VACUUM",
-            analyzeOnly ? "유지보수 명령 — ANALYZE VERBOSE (통계 갱신)" : "유지보수 명령 — VACUUM (VERBOSE, ANALYZE) (변경 실행)",
-            sql, warning, 600);
-        if (done) {
-            reload(true);
+        StringBuilder sql = new StringBuilder();
+        sql.append("-- 테이블: ").append(row.schema).append(".").append(row.table)
+            .append(" · 크기 ").append(PgDbaSql.bytes(row.totalBytes))
+            .append(" · dead ").append(PgDbaSql.number(row.nDead))
+            .append(" (").append(String.format(Locale.ROOT, "%.2f%%", row.deadPct)).append(")")
+            .append(" · XID age ").append(PgDbaSql.number(row.xidAge)).append("\n");
+        sql.append("-- 참고용 샘플 SQL — 대시보드에서는 실행하지 않습니다. SQL 에디터나 Safe DDL Runner에서 검토 후 실행하세요.\n");
+        sql.append("VACUUM (VERBOSE, ANALYZE) ").append(qualified).append(";\n");
+        sql.append("ANALYZE VERBOSE ").append(qualified).append(";\n\n");
+        sql.append("-- autovacuum을 이 테이블에만 더 민감하게 설정하는 예 (선택)\n");
+        sql.append("ALTER TABLE ").append(qualified)
+            .append(" SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 50);\n");
+        if (row.autovacuumOff) {
+            sql.append("-- 경고: 이 테이블은 autovacuum_enabled=false 상태입니다 — 다시 켜는 예:\n");
+            sql.append("ALTER TABLE ").append(qualified).append(" RESET (autovacuum_enabled);\n");
         }
+        if (row.deadPct < 5.0 && row.xidAge < 200_000_000L) {
+            sql.append("-- 현재 dead 비율·XID age가 높지 않아 급힐 필요는 없습니다.\n");
+        }
+        return sql.toString();
+    }
+
+    private void showDeadDetail() {
+        if (deadDetailText == null || deadDetailText.isDisposed()) {
+            return;
+        }
+        DeadRow row = selectedDeadRow();
+        if (row == null) {
+            deadDetailText.setText("행을 선택하면 이 테이블을 위한 VACUUM · ANALYZE 참고용 샘플 SQL이 표시됩니다 (대시보드에서 실행하지 않음).");
+            return;
+        }
+        deadDetailText.setText(buildDeadSampleSql(row));
+    }
+
+    private void copyDeadSql() {
+        DeadRow row = selectedDeadRow();
+        if (row == null) {
+            MessageDialog.openInformation(root.getShell(), "처방 SQL 복사", "테이블을 먼저 선택하세요.");
+            return;
+        }
+        String sql = buildDeadSampleSql(row);
+        PgDbaOps.copyToClipboard(root.getShell(), sql);
+        setStatus("처방 샘플 SQL을 클립보드에 복사했습니다 (실행 안 함) — " + row.schema + "." + row.table, false);
     }
 
     private void runPgstattuple() {
@@ -777,12 +810,37 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
         populateDeadTable();
         populateIndexTable();
         populateProgressTable();
-        boolean writer = serverInfo == null || serverInfo.isWriter();
-        vacuumButton.setEnabled(writer);
-        analyzeButton.setEnabled(writer);
         pgstattupleButton.setEnabled(serverInfo != null && serverInfo.hasPgstattuple);
         setStatus("테이블 " + deadRows.size() + "개 · 인덱스 검진 " + indexFindings.size() + "건 · 진행 중 작업 " + progressRows.size()
-            + "건 · 갱신 " + PgDbaSql.nowText() + (writer ? "" : " · Reader 연결 — VACUUM/ANALYZE 비활성"), false);
+            + "건 · 갱신 " + PgDbaSql.nowText(), false);
+    }
+
+    @Override
+    protected void onTargetReset() {
+        synchronized (this) {
+            deadRows.clear();
+            indexFindings.clear();
+            progressRows.clear();
+            settingsSummary = "";
+        }
+        if (infoLabel != null && !infoLabel.isDisposed()) {
+            infoLabel.setText(IDLE_STATUS);
+        }
+        if (deadTable != null && !deadTable.isDisposed()) {
+            deadTable.removeAll();
+        }
+        if (indexTable != null && !indexTable.isDisposed()) {
+            indexTable.removeAll();
+        }
+        if (progressTable != null && !progressTable.isDisposed()) {
+            progressTable.removeAll();
+        }
+        if (indexDetailText != null && !indexDetailText.isDisposed()) {
+            indexDetailText.setText("");
+        }
+        if (deadDetailText != null && !deadDetailText.isDisposed()) {
+            deadDetailText.setText("행을 선택하면 이 테이블을 위한 VACUUM · ANALYZE 참고용 샘플 SQL이 표시됩니다 (대시보드에서 실행하지 않음).");
+        }
     }
 
     private void populateDeadTable() {
@@ -817,6 +875,10 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
             item.setText(10, row.autovacuumOff ? "OFF" : String.valueOf(row.autovacuumCount));
             item.setData(row);
         }
+        if (deadTable.getItemCount() > 0 && deadTable.getSelectionIndex() < 0) {
+            deadTable.select(0);
+        }
+        showDeadDetail();
     }
 
     private void populateIndexTable() {

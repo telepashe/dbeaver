@@ -49,7 +49,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * PG DBA 통합 대시보드 — 5탭 + 공통 헤더 (연결/역할 배지 · 연결 포화도 · 실행 모드 · 새로고침).
+ * PG DBA 통합 대시보드 — 6탭 + 공통 헤더 (연결/역할 배지 · 연결 포화도 · 실행 모드 · 새로고침).
+ * <p>
+ * 조회 전용 대시보드입니다. 탭 데이터는 대시보드를 열 때 자동으로 조회하지 않고, 탭 상단의
+ * [불러오기 / 새로고침] 버튼이나 헤더의 [새로고침 (F5)]를 눌렀을 때만 조회합니다.
  */
 public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboardEditorInput> {
 
@@ -130,7 +133,8 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
             setLastRefresh("연결 없음");
             refreshButton.setEnabled(!dataSources.isEmpty());
         } else {
-            doRefresh(true);
+            // Initial probe only updates the header (connection/role/saturation); tab data is loaded on demand.
+            doRefresh(false);
         }
     }
 
@@ -166,11 +170,11 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         modeLabel.setText("실행 모드:");
         modeCombo = new Combo(row1, SWT.READ_ONLY | SWT.DROP_DOWN);
         modeCombo.setItems("수동 (버튼으로만)", "자동 (주기 갱신)", "프로덕션 (수동 · 짧은 timeout)");
-        modeCombo.setToolTipText("자동 갱신은 열려 있는 탭과 헤더 상태만 다시 읽습니다. 감사 스냅샷은 자동으로 저장하지 않습니다.");
+        modeCombo.setToolTipText("자동 갱신은 헤더 상태와 이미 불러온 탭만 다시 읽습니다. 아직 불러오지 않은 탭은 탭 안의 [불러오기 / 새로고침]을 눌러야 조회합니다. 감사 스냅샷은 자동으로 저장하지 않습니다.");
         modeCombo.addListener(SWT.Selection, e -> onModeChanged());
 
         Button configButton = new Button(row1, SWT.PUSH);
-        configButton.setText("대시보드 동작 설정...");
+        configButton.setText("대시보드 동작 설정");
         configButton.setToolTipText("대시보드 전반 설정 — 실행 모드 기본값, 자동 갱신 주기, 조회 타임아웃(ms), 스냅샷 최소 관측 기간/보관 기간. 로컬 JSON에만 저장됩니다.");
         configButton.addListener(SWT.Selection, e -> openDashboardSettingsDialog());
 
@@ -367,7 +371,8 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
                         target = PgDbaTarget.of(selected, selected.getDefaultInstance(), target == null ? null : target.defaultSchema);
                         selectTargetInCombo();
                         serverInfo = null;
-                        doRefresh(true);
+                        resetTabs();
+                        doRefresh(false);
                     });
                     return Status.OK_STATUS;
                 }
@@ -378,7 +383,8 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
             target = PgDbaTarget.of(selected, selected.getDefaultInstance(), target == null ? null : target.defaultSchema);
             selectTargetInCombo();
             serverInfo = null;
-            doRefresh(true);
+            resetTabs();
+            doRefresh(false);
         }
     }
 
@@ -407,7 +413,8 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
             updateModeComboFromConfig();
             PgDbaAbstractTab tab = currentTab();
             if (tab != null && serverInfo != null) {
-                tab.reload(true);
+                // Settings save does not trigger a load of a tab that was not loaded yet.
+                tab.refreshIfLoaded(false);
             }
         }
     }
@@ -429,7 +436,23 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         if (target == null || target.dataSource != newTarget.dataSource || target.database != newTarget.database) {
             target = newTarget;
             serverInfo = null;
-            doRefresh(true);
+            resetTabs();
+            doRefresh(false);
+        }
+    }
+
+    /**
+     * Resets every created tab to the "not loaded yet" state (used when the connection/database changes).
+     */
+    private void resetTabs() {
+        for (PgDbaAbstractTab tab : tabs) {
+            if (tab != null) {
+                try {
+                    tab.resetState();
+                } catch (RuntimeException e) {
+                    log.debug("Error resetting tab", e);
+                }
+            }
         }
     }
 
@@ -479,7 +502,10 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
                         ensureTab(index);
                         PgDbaAbstractTab tab = tabs[index];
                         if (tab != null) {
-                            tab.reload(userTriggered);
+                            // Tabs never auto-load on dashboard open: a user-triggered refresh (header button)
+                            // loads the current tab, while auto refresh / initial probe only reloads tabs that
+                            // were already loaded.
+                            tab.refreshIfLoaded(userTriggered);
                         }
                     }
                     scheduleAutoRefresh();
@@ -536,7 +562,9 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
             case 1 -> new PgDbaBloatTab(this);
             case 2 -> new PgDbaLockTab(this);
             case 3 -> new PgDbaStatementsTab(this);
-            default -> new PgDbaAuditTab(this);
+            case 4 -> new PgDbaAuditTab(this);
+            case 5 -> new PgDbaBufferCacheTab(this);
+            default -> new PgDbaAccountsTab(this);
         };
         tabs[index] = tab;
         Control control = tab.createControl(tabFolder);
@@ -607,7 +635,7 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
 
         List<String> warnings = new ArrayList<>();
         if (info.inRecovery) {
-            warnings.add("Reader(복구 중) 연결입니다 — 통계가 Writer와 다르며 미사용 판정·VACUUM은 Writer에서만 가능합니다.");
+            warnings.add("Reader(복구 중) 연결입니다 — 통계가 Writer와 다르며 미사용 판정은 Writer에서만 확정됩니다.");
         }
         if (info.txReadOnly) {
             warnings.add("현재 세션이 read_only 입니다.");

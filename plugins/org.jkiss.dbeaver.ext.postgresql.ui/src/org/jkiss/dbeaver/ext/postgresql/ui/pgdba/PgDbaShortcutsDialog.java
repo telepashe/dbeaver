@@ -445,11 +445,11 @@ public class PgDbaShortcutsDialog extends BaseDialog {
         entries.add(new ShortcutEntry(
             PgDbaConstants.CMD_OPEN,
             "pgdba.shortcuts.item.open.name", "PG DBA 대시보드 열기",
-            "pgdba.shortcuts.item.open.desc", "5탭 통합 대시보드 열기"));
+            "pgdba.shortcuts.item.open.desc", "6탭 통합 대시보드 열기"));
         entries.add(new ShortcutEntry(
             PgDbaConstants.CMD_OPEN_ACCOUNTS,
-            "pgdba.shortcuts.item.accounts.name", "계정 발급 · 관리 · 회수 탭",
-            "pgdba.shortcuts.item.accounts.desc", "계정 발급·VALID UNTIL·GRANT 역추적·계정 회수 탭으로 바로 열기"));
+            "pgdba.shortcuts.item.accounts.name", "계정 발급 · 관리 탭",
+            "pgdba.shortcuts.item.accounts.desc", "계정 발급·VALID UNTIL·GRANT 역추적 탭으로 바로 열기"));
         entries.add(new ShortcutEntry(
             PgDbaConstants.CMD_OPEN_BLOAT,
             "pgdba.shortcuts.item.bloat.name", "Dead Tuple · Vacuum · 인덱스 검진 탭",
@@ -457,7 +457,7 @@ public class PgDbaShortcutsDialog extends BaseDialog {
         entries.add(new ShortcutEntry(
             PgDbaConstants.CMD_OPEN_LOCKS,
             "pgdba.shortcuts.item.locks.name", "블로킹 락 트리 · Idle/좀비 세션 탭",
-            "pgdba.shortcuts.item.locks.desc", "pg_blocking_pids 락 트리·idle in transaction 세션·cancel/terminate 탭으로 바로 열기"));
+            "pgdba.shortcuts.item.locks.desc", "pg_blocking_pids 락 트리·idle in transaction 세션·조치 샘플 SQL 탭으로 바로 열기"));
         entries.add(new ShortcutEntry(
             PgDbaConstants.CMD_OPEN_SQLSTATS,
             "pgdba.shortcuts.item.sqlstats.name", "Top SQL 탭",
@@ -466,6 +466,10 @@ public class PgDbaShortcutsDialog extends BaseDialog {
             PgDbaConstants.CMD_OPEN_AUDIT,
             "pgdba.shortcuts.item.audit.name", "미사용 객체 스냅샷 감사 · 보안 Lint 탭",
             "pgdba.shortcuts.item.audit.desc", "스냅샷 델타 감사·용량 회수 리포트·보안 Lint 탭으로 바로 열기"));
+        entries.add(new ShortcutEntry(
+            PgDbaConstants.CMD_OPEN_BUFFERCACHE,
+            "pgdba.shortcuts.item.buffercache.name", "버퍼 캐시 · 워밍 (pg_buffercache) 탭",
+            "pgdba.shortcuts.item.buffercache.desc", "캐시 히트율·pg_buffercache 점유·업그레이드 전 기록·pg_prewarm 워밍 탭으로 바로 열기"));
 
         entries.add(new ShortcutEntry(
             CMD_QUICK_SEARCH,

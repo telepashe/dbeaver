@@ -16,7 +16,6 @@
  */
 package org.jkiss.dbeaver.ext.postgresql.ui.pgdba;
 
-import org.eclipse.jface.dialogs.MessageDialog;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
@@ -73,7 +72,7 @@ public class PgDbaStatementsTab extends PgDbaAbstractTab {
     private Button sendToEditorButton;
     private Button copyButton;
     private Button explainButton;
-    private Button resetButton;
+    private Button resetSqlButton;
 
     public PgDbaStatementsTab(@NotNull PgDbaDashboardEditor editor) {
         super(editor, PgDbaConstants.TAB_SQLSTATS, "Top SQL (pg_stat_statements)");
@@ -83,19 +82,20 @@ public class PgDbaStatementsTab extends PgDbaAbstractTab {
     protected void createContent(@NotNull Composite parent) {
         PgDbaOps.createTabBanner(parent,
             "pg_stat_statements(또는 Aurora) Top SQL 조회 · 복사 · EXPLAIN 병목 분석",
-            true,
-            "목록·상세 조회, [불러오기]·[SQL 에디터로 보내기]·[쿼리 복사]·[EXPLAIN 병목 분석]은 SELECT 전용 조회입니다 (EXPLAIN 창의 ANALYZE는 기본 꺼짐 — 실제 실행 시 창 안에 경고 표시). "
-                + "실제 변경은 [pg_stat_statements_reset()] 버튼 하나뿐이며, 확인 창에서 SQL을 보여 준 뒤 누적 통계를 0으로 초기화합니다.");
+            false,
+            "목록·상세 조회, [SQL 에디터로 보내기]·[쿼리 복사]·[EXPLAIN 병목 분석]은 SELECT 전용 조회입니다 (EXPLAIN 창의 ANALYZE는 기본 꺼짐 — 체크 시 창 안에 빨간 경고 표시). "
+                + "통계 초기화는 이 대시보드에서 실행하지 않으며 [reset SQL 복사]로 SELECT pg_stat_statements_reset(); 문만 복사합니다 — SQL 에디터에서 직접 실행하세요.",
+            "불러오기 / 새로고침", () -> reload(true));
 
         infoLabel = new Label(parent, SWT.WRAP);
         GridData infoData = new GridData(GridData.FILL_HORIZONTAL);
         infoData.widthHint = 600;
         infoLabel.setLayoutData(infoData);
-        infoLabel.setText("불러오는 중...");
+        infoLabel.setText(IDLE_STATUS);
 
         Composite toolbar = new Composite(parent, SWT.NONE);
         toolbar.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout toolbarLayout = new GridLayout(12, false);
+        GridLayout toolbarLayout = new GridLayout(11, false);
         toolbarLayout.marginWidth = 0;
         toolbarLayout.marginHeight = 0;
         toolbar.setLayout(toolbarLayout);
@@ -121,11 +121,6 @@ public class PgDbaStatementsTab extends PgDbaAbstractTab {
         minCallsSpinner.addListener(SWT.Modify, e -> populateTable());
         minCallsSpinner.addListener(SWT.Selection, e -> populateTable());
 
-        Button reloadButton = new Button(toolbar, SWT.PUSH);
-        reloadButton.setText("불러오기");
-        reloadButton.setToolTipText("조회 전용(SELECT) — pg_stat_statements 목록을 다시 읽습니다.");
-        reloadButton.addListener(SWT.Selection, e -> reload(true));
-
         new Label(toolbar, SWT.NONE).setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
 
         sendToEditorButton = new Button(toolbar, SWT.PUSH);
@@ -143,10 +138,10 @@ public class PgDbaStatementsTab extends PgDbaAbstractTab {
         explainButton.setToolTipText("조회 전용(SELECT) — 선택한 SQL로 EXPLAIN 병목 분석 창을 엽니다. 기본은 부하 없는 일반 EXPLAIN(실제 실행 안 함)이며, ANALYZE를 체크해야 실제로 실행합니다.");
         explainButton.addListener(SWT.Selection, e -> openExplainAnalyzer());
 
-        resetButton = new Button(toolbar, SWT.PUSH);
-        resetButton.setText("pg_stat_statements_reset()");
-        resetButton.setToolTipText("변경 실행 — SELECT pg_stat_statements_reset(): 인스턴스 전체 누적 통계를 0으로 초기화합니다. 되돌릴 수 없으며 확인 창에서 SQL을 보여 줍니다.");
-        resetButton.addListener(SWT.Selection, e -> resetStatements());
+        resetSqlButton = new Button(toolbar, SWT.PUSH);
+        resetSqlButton.setText("reset SQL 복사");
+        resetSqlButton.setToolTipText("복사 전용(실행 안 함) — SELECT pg_catalog.pg_stat_statements_reset(); 문을 클립보드에 복사합니다. 누적 통계 초기화는 SQL 에디터에서 직접 실행하세요.");
+        resetSqlButton.addListener(SWT.Selection, e -> copyResetSql());
 
         table = new Table(parent, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
         table.setLayoutData(new GridData(GridData.FILL_BOTH));
@@ -224,19 +219,10 @@ public class PgDbaStatementsTab extends PgDbaAbstractTab {
         dialog.open();
     }
 
-    private void resetStatements() {
-        PgDbaServerInfo info = serverInfo;
-        if (info != null && !info.isWriter()) {
-            MessageDialog.openWarning(root.getShell(), "pg_stat_statements_reset", "Reader(복구 중) 연결에서는 초기화하지 않습니다. Writer에서 실행하세요.");
-            return;
-        }
-        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), requireTarget(), "pg_stat_statements_reset()",
-            "SELECT 함수 호출 — pg_stat_statements_reset(): 누적 통계 초기화 (변경 실행)",
-            "SELECT pg_catalog.pg_stat_statements_reset();",
-            "인스턴스 전체의 pg_stat_statements 누적 통계가 0으로 초기화됩니다. 되돌릴 수 없습니다.", 30);
-        if (done) {
-            reload(true);
-        }
+    private void copyResetSql() {
+        String sql = "SELECT pg_catalog.pg_stat_statements_reset();";
+        PgDbaOps.copyToClipboard(root.getShell(), sql);
+        setStatus("pg_stat_statements_reset SQL을 클립보드에 복사했습니다 (실행 안 함) — 실행하려면 SQL 에디터에서 직접 실행하세요.", false);
     }
 
     // ------------------------------------------------------------------ load
@@ -353,9 +339,26 @@ public class PgDbaStatementsTab extends PgDbaAbstractTab {
     protected void applyData() {
         infoLabel.setText(infoText);
         infoLabel.getParent().layout(true, true);
-        resetButton.setEnabled(serverInfo == null || serverInfo.isWriter());
         populateTable();
         setStatus((usedAurora ? "aurora_stat_statements(true)" : "pg_stat_statements") + " · 쿼리 " + rows.size() + "개 · 갱신 " + PgDbaSql.nowText(), false);
+    }
+
+    @Override
+    protected void onTargetReset() {
+        synchronized (rows) {
+            rows.clear();
+        }
+        infoText = IDLE_STATUS;
+        if (infoLabel != null && !infoLabel.isDisposed()) {
+            infoLabel.setText(IDLE_STATUS);
+        }
+        if (table != null && !table.isDisposed()) {
+            table.removeAll();
+        }
+        if (detailText != null && !detailText.isDisposed()) {
+            detailText.setText("");
+        }
+        updateActionButtons();
     }
 
     private void populateTable() {

@@ -181,7 +181,7 @@ public final class PgDbaDialogs {
     }
 
     // ------------------------------------------------------------------
-    // Dashboard-wide settings dialog (header button: 대시보드 동작 설정...)
+    // Dashboard-wide settings dialog (header button: 대시보드 동작 설정)
     // ------------------------------------------------------------------
 
     /**
@@ -257,7 +257,7 @@ public final class PgDbaDialogs {
             info.setLayoutData(infoData);
             info.setText("저장 위치: " + PgDbaLocalStore.configFile()
                 + "\n대시보드 전반(실행 모드·자동 갱신·조회 타임아웃·스냅샷 임계치) 설정입니다. 계정 발급 양식과 안내문 템플릿은"
-                + " 계정 탭의 [계정 양식·안내문 설정...]에서 따로 바꿉니다. 이 PC의 로컬 파일에만 저장됩니다.");
+                + " 계정 탭의 [계정 양식 · 안내문 설정]에서 따로 바꿉니다. 이 PC의 로컬 파일에만 저장됩니다.");
 
             Composite form = new Composite(area, SWT.NONE);
             form.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
@@ -304,7 +304,7 @@ public final class PgDbaDialogs {
     }
 
     // ------------------------------------------------------------------
-    // Account template / guide dialog (Tab 1 button: 계정 양식·안내문 설정...)
+    // Account template / guide dialog (Tab 1 button: 계정 양식 · 안내문 설정)
     // ------------------------------------------------------------------
 
     /**

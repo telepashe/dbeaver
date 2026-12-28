@@ -40,6 +40,9 @@ import org.jkiss.dbeaver.ui.UIUtils;
  */
 public abstract class PgDbaAbstractTab {
 
+    /** Initial / reset status of every tab: data is loaded only when the user asks for it. */
+    public static final String IDLE_STATUS = "아직 조회하지 않았습니다. [불러오기 / 새로고침] 버튼을 눌러 조회하세요.";
+
     protected final Log log = Log.getLog(getClass());
     protected final PgDbaDashboardEditor editor;
     protected final String tabId;
@@ -84,7 +87,7 @@ public abstract class PgDbaAbstractTab {
         createContent(root);
         statusLabel = new Label(root, SWT.NONE);
         statusLabel.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        statusLabel.setText("");
+        statusLabel.setText(IDLE_STATUS);
         return root;
     }
 
@@ -161,6 +164,23 @@ public abstract class PgDbaAbstractTab {
     }
 
     protected void onLoadError(@NotNull Throwable error) {
+        // optional
+    }
+
+    /**
+     * Called when the dashboard target (connection / database) changes. The tab goes back to the initial
+     * "not loaded yet" state so stale rows of the previous connection are never shown.
+     */
+    public void resetState() {
+        loaded = false;
+        setStatus(IDLE_STATUS, false);
+        onTargetReset();
+    }
+
+    /**
+     * UI thread: clear loaded data/widgets after the target changed. Optional.
+     */
+    protected void onTargetReset() {
         // optional
     }
 

@@ -103,6 +103,9 @@ public class PgDbaOpenDashboardHandler extends AbstractHandler {
         if (commandId.equals(PgDbaConstants.CMD_OPEN_AUDIT)) {
             return PgDbaConstants.TAB_AUDIT;
         }
+        if (commandId.equals(PgDbaConstants.CMD_OPEN_BUFFERCACHE)) {
+            return PgDbaConstants.TAB_BUFFERCACHE;
+        }
         return null;
     }
 }

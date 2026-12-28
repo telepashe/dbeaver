@@ -50,7 +50,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Tab 1 — 계정 발급 · 관리 · 회수 (VALID UNTIL, 권한 셋, GRANT 역추적, 영향도 확인 후 회수).
+ * Tab 1 — 계정 발급 · 관리 (VALID UNTIL, 권한 셋, GRANT 역추적). 조회 전용 + SQL 생성/복사 전용.
  */
 public class PgDbaAccountsTab extends PgDbaAbstractTab {
 
@@ -102,7 +102,6 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
     private Table accountTable;
     private Button extendButton;
     private Button traceButton;
-    private Button revokeButton;
     private Button reloadButton;
 
     private final List<GroupRole> groupRoles = new ArrayList<>();
@@ -113,17 +112,17 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
     private volatile boolean includeReserved;
 
     public PgDbaAccountsTab(@NotNull PgDbaDashboardEditor editor) {
-        super(editor, PgDbaConstants.TAB_ACCOUNTS, "계정 발급 · 관리 · 회수");
+        super(editor, PgDbaConstants.TAB_ACCOUNTS, "계정 발급 · 관리");
     }
 
     @Override
     protected void createContent(@NotNull Composite parent) {
         PgDbaOps.createTabBanner(parent,
-            "계정 발급 SQL 생성 · VALID UNTIL 관리 · GRANT 역추적 · 계정 회수",
-            true,
-            "계정 목록·GRANT 역추적은 SELECT 전용 조회입니다. 변경 실행은 [만료일 연장...](ALTER ROLE ... VALID UNTIL)과 "
-                + "[계정 회수](REASSIGN OWNED → DROP OWNED → DROP ROLE) 두 버튼뿐이며, 실행 전 확인 창에서 실행될 SQL 전체와 구분을 보여 줍니다. "
-                + "계정 발급은 SQL만 만들며 자동 실행하지 않습니다 — [SQL 에디터로 열기]·[SQL 복사]로 직접 실행하세요.");
+            "계정 발급 SQL 생성 · VALID UNTIL 관리 · GRANT 역추적",
+            false,
+            "계정 목록·GRANT 역추적은 SELECT 전용 조회입니다. 이 탭은 DB를 변경하지 않으며, 계정 발급과 만료일 연장은 실행하지 않고 "
+                + "SQL 생성·복사·[SQL 에디터로 열기]만 제공합니다 — 내용을 확인한 뒤 SQL 에디터에서 직접 실행하세요.",
+            "불러오기 / 새로고침", () -> reload(true));
         SashForm sash = new SashForm(parent, SWT.VERTICAL);
         sash.setLayoutData(new GridData(GridData.FILL_BOTH));
         createIssueForm(sash);
@@ -205,7 +204,7 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
             if (config != null && config.defaultPassword != null) {
                 passwordText.setText(config.defaultPassword);
             } else {
-                MessageDialog.openInformation(group.getShell(), "초기 비밀번호", "로컬 설정에 기본 초기 비밀번호가 없습니다. [계정 양식·안내문 설정...]에서 먼저 저장하세요.");
+                MessageDialog.openInformation(group.getShell(), "초기 비밀번호", "로컬 설정에 기본 초기 비밀번호가 없습니다. [계정 양식 · 안내문 설정]에서 먼저 저장하세요.");
             }
         });
 
@@ -301,7 +300,7 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         guideCopyButton.addListener(SWT.Selection, e -> copyGuide());
 
         Button configButton = new Button(buttons, SWT.PUSH);
-        configButton.setText("계정 양식·안내문 설정...");
+        configButton.setText("계정 양식 · 안내문 설정");
         configButton.setToolTipText("계정 전용 설정 — 소속 접두어(rf, win), 계정 아이디/이메일 패턴, 기본 팀·만료일·초기 비밀번호, Comment 양식, 계정 발급 SQL 템플릿, 발급 안내문 템플릿 (로컬 JSON).");
         configButton.addListener(SWT.Selection, e -> openConfigDialog());
     }
@@ -317,11 +316,11 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         Label listTitle = new Label(listComposite, SWT.WRAP);
         listTitle.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
         listTitle.setText("계정 목록 [조회 전용 SELECT] — pg_roles · pg_auth_members · pg_stat_activity 조회 결과입니다. "
-            + "[계정 목록 새로고침]·[GRANT 역추적 보기]는 SELECT만 수행하고, [만료일 연장...]·[계정 회수 (영향도 확인)]는 확인 창을 거쳐 변경 SQL을 실행합니다.");
+            + "[계정 목록 새로고침]·[GRANT 역추적 보기]는 SELECT만 수행하고, [만료일 연장 SQL]은 실행하지 않고 연장 SQL 생성·복사만 합니다.");
 
         Composite toolbar = new Composite(listComposite, SWT.NONE);
         toolbar.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout toolbarLayout = new GridLayout(8, false);
+        GridLayout toolbarLayout = new GridLayout(7, false);
         toolbarLayout.marginWidth = 0;
         toolbarLayout.marginHeight = 0;
         toolbar.setLayout(toolbarLayout);
@@ -349,19 +348,14 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         new Label(toolbar, SWT.NONE).setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
 
         extendButton = new Button(toolbar, SWT.PUSH);
-        extendButton.setText("만료일 연장...");
-        extendButton.setToolTipText("변경 실행(DDL) — 선택한 계정의 VALID UNTIL을 지금부터 N일 뒤로 연장합니다. 실행 SQL: DO $$ EXECUTE format('ALTER ROLE %I VALID UNTIL %L', rolname, now() + interval 'N days') $$; 확인 창에서 SQL을 보여 준 뒤 별도 세션에서 실행합니다.");
+        extendButton.setText("만료일 연장 SQL");
+        extendButton.setToolTipText("조회·복사 전용(자동 실행 없음) — 선택한 계정의 VALID UNTIL 연장 SQL을 만들어 보여 주고 복사만 합니다. SQL 에디터에서 직접 실행하세요. 예: DO $$ EXECUTE format('ALTER ROLE %I VALID UNTIL %L', rolname, now() + interval 'N days') $$;");
         extendButton.addListener(SWT.Selection, e -> extendSelected());
 
         traceButton = new Button(toolbar, SWT.PUSH);
         traceButton.setText("GRANT 역추적 보기");
         traceButton.setToolTipText("조회 전용(SELECT) — pg_shdepend · pg_default_acl · pg_auth_members · pg_db_role_setting을 읽어 이 역할이 소유·권한을 가진 객체, 기본 권한, 멤버십, 역할별 설정을 보여 줍니다. 변경 없음.");
         traceButton.addListener(SWT.Selection, e -> showGrantTrace());
-
-        revokeButton = new Button(toolbar, SWT.PUSH);
-        revokeButton.setText("계정 회수 (영향도 확인)");
-        revokeButton.setToolTipText("변경 실행(DDL, 되돌릴 수 없음) — 먼저 영향도(GRANT 역추적)를 보여 주고, 새 소유자를 입력하면 REASSIGN OWNED → DROP OWNED → DROP ROLE SQL을 확인 창에서 보여 준 뒤 실행합니다. 다른 DB의 객체는 그 DB에서 먼저 실행해야 합니다.");
-        revokeButton.addListener(SWT.Selection, e -> revokeSelected());
 
         accountTable = new Table(listComposite, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
         accountTable.setLayoutData(new GridData(GridData.FILL_BOTH));
@@ -655,7 +649,6 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         if (extendButton != null && !extendButton.isDisposed()) {
             extendButton.setEnabled(selected);
             traceButton.setEnabled(selected);
-            revokeButton.setEnabled(selected);
         }
     }
 
@@ -664,10 +657,9 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         if (row == null) {
             return;
         }
-        PgDbaTarget target = requireTarget();
         int defaultDays = config == null ? 90 : config.defaultValidDays;
-        InputDialog dialog = new InputDialog(root.getShell(), "만료일 연장 — " + row.rolname,
-            "지금부터 며칠 뒤까지 유효하게 할까요? (VALID UNTIL)", String.valueOf(defaultDays), null);
+        InputDialog dialog = new InputDialog(root.getShell(), "만료일 연장 SQL — " + row.rolname,
+            "지금부터 며칠 뒤까지 유효하게 할지 입력하세요 (VALID UNTIL 일수). 실행하지 않고 SQL만 만들어 복사합니다.", String.valueOf(defaultDays), null);
         if (dialog.open() != Window.OK) {
             return;
         }
@@ -682,14 +674,12 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
             MessageDialog.openWarning(root.getShell(), "만료일 연장", "1 ~ 3650 사이의 일수를 입력해 주세요.");
             return;
         }
-        String sql = "DO $$\nBEGIN\n    EXECUTE format('ALTER ROLE %I VALID UNTIL %L', "
+        String sql = "-- " + row.rolname + " 역할 만료일 연장 (VALID UNTIL) — 자동 실행하지 않았습니다. 내용을 확인한 뒤 SQL 에디터에서 직접 실행하세요.\n"
+            + "DO $$\nBEGIN\n    EXECUTE format('ALTER ROLE %I VALID UNTIL %L', "
             + PgDbaSql.quoteLiteral(row.rolname) + ", now() + interval '" + days + " days');\nEND\n$$;\n";
-        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), target, "만료일 연장 — " + row.rolname,
-            "DDL 변경 — ALTER ROLE ... VALID UNTIL (만료일 연장)", sql,
-            "VALID UNTIL은 비밀번호 인증에만 적용됩니다. 이미 맺힌 세션은 유지될 수 있습니다.", 30);
-        if (done) {
-            reload(true);
-        }
+        new PgDbaDialogs.TextDialog(root.getShell(), "만료일 연장 SQL — " + row.rolname,
+            "VALID UNTIL은 비밀번호 인증에만 적용됩니다. 이미 맺힌 세션은 유지될 수 있습니다. 복사해 SQL 에디터에서 직접 실행하세요.",
+            sql, true).open();
     }
 
     @NotNull
@@ -789,50 +779,6 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
                 report, true).open();
         } catch (Exception e) {
             MessageDialog.openError(root.getShell(), "GRANT 역추적", String.valueOf(e.getMessage()));
-        }
-    }
-
-    private void revokeSelected() {
-        final AccountRow row = selectedAccount();
-        if (row == null) {
-            return;
-        }
-        final PgDbaTarget target = requireTarget();
-        final String report;
-        try {
-            report = UIUtils.runWithDialog(monitor -> buildGrantTraceReport(monitor, target, row.rolname));
-        } catch (Exception e) {
-            MessageDialog.openError(root.getShell(), "계정 회수", String.valueOf(e.getMessage()));
-            return;
-        }
-
-        String defaultOwner = editor.getServerInfo() == null || editor.getServerInfo().userName.isEmpty()
-            ? "postgres" : editor.getServerInfo().userName;
-        InputDialog ownerDialog = new InputDialog(root.getShell(), "계정 회수 — " + row.rolname,
-            "영향도 요약\n\n" + PgDbaSql.truncate(report, 3000)
-                + "\n\nREASSIGN OWNED BY 의 대상(새 소유자) 역할 이름을 입력하세요. (각 DB에서 먼저 실행해야 합니다)",
-            defaultOwner, null);
-        if (ownerDialog.open() != Window.OK) {
-            return;
-        }
-        String newOwner = ownerDialog.getValue().trim();
-        if (newOwner.isEmpty() || newOwner.equals(row.rolname)) {
-            MessageDialog.openWarning(root.getShell(), "계정 회수", "새 소유자 역할 이름이 올바르지 않습니다.");
-            return;
-        }
-        String sql = "-- 계정 회수 (현재 DB: " + target.database.getName() + ")\n"
-            + "-- 다른 DB에도 소유/권한이 있으면 그 DB들에서 REASSIGN OWNED → DROP OWNED 를 먼저 실행한 뒤 마지막에 DROP ROLE 을 실행하세요.\n"
-            + "-- CASCADE는 사용하지 않습니다.\n"
-            + "REASSIGN OWNED BY " + PgDbaSql.quoteIdent(row.rolname) + " TO " + PgDbaSql.quoteIdent(newOwner) + ";\n"
-            + "DROP OWNED BY " + PgDbaSql.quoteIdent(row.rolname) + ";\n"
-            + "DROP ROLE " + PgDbaSql.quoteIdent(row.rolname) + ";\n";
-        String warning = "DROP OWNED BY 는 이 롤이 소유한 객체를 삭제하고 권한을 회수합니다. 되돌릴 수 없습니다. "
-            + (row.activeSessions > 0 ? "현재 활성 세션 " + row.activeSessions + "개 — 먼저 종료하세요. " : "")
-            + "위 영향도 요약(GRANT 역추적)을 확인했는지 다시 확인하세요.";
-        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), target, "계정 회수 — " + row.rolname,
-            "DDL 변경 — REASSIGN OWNED → DROP OWNED → DROP ROLE (되돌릴 수 없음)", sql, warning, 120);
-        if (done) {
-            reload(true);
         }
     }
 
@@ -977,5 +923,20 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         if (shown > 0 && accountTable.getSelectionIndex() < 0) {
             accountTable.select(0);
         }
+    }
+
+    @Override
+    protected void onTargetReset() {
+        groupRoles.clear();
+        loadedRoles = new ArrayList<>();
+        loadedAccounts = new ArrayList<>();
+        checkedRoleNames.clear();
+        if (roleSetTable != null && !roleSetTable.isDisposed()) {
+            roleSetTable.removeAll();
+        }
+        if (accountTable != null && !accountTable.isDisposed()) {
+            accountTable.removeAll();
+        }
+        updateActionButtons();
     }
 }

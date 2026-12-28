@@ -33,6 +33,7 @@ public final class PgDbaConstants {
     public static final String CMD_OPEN_LOCKS = CMD_OPEN + ".locks";
     public static final String CMD_OPEN_SQLSTATS = CMD_OPEN + ".sqlstats";
     public static final String CMD_OPEN_AUDIT = CMD_OPEN + ".audit";
+    public static final String CMD_OPEN_BUFFERCACHE = CMD_OPEN + ".buffercache";
     public static final String CMD_SAFE_DDL = CMD_PREFIX + "safeDdl";
     public static final String CMD_EXPLAIN_ANALYZER = CMD_PREFIX + "explainAnalyzer";
     public static final String CMD_SESSION_STATUS = CMD_PREFIX + "sessionStatus";
@@ -44,19 +45,22 @@ public final class PgDbaConstants {
     public static final String TAB_LOCKS = "locks";
     public static final String TAB_SQLSTATS = "sqlstats";
     public static final String TAB_AUDIT = "audit";
+    public static final String TAB_BUFFERCACHE = "buffercache";
 
-    public static final String[] TAB_IDS = {TAB_ACCOUNTS, TAB_BLOAT, TAB_LOCKS, TAB_SQLSTATS, TAB_AUDIT};
+    public static final String[] TAB_IDS = {TAB_ACCOUNTS, TAB_BLOAT, TAB_LOCKS, TAB_SQLSTATS, TAB_AUDIT, TAB_BUFFERCACHE};
     public static final String[] TAB_TITLES = {
-        "① 계정 발급 · 관리 · 회수",
+        "① 계정 발급 · 관리",
         "② Dead Tuple · Vacuum · 인덱스 검진",
         "③ 블로킹 락 트리 · Idle/좀비 세션",
         "④ Top SQL (pg_stat_statements)",
-        "⑤ 미사용 객체 스냅샷 감사 · 보안 Lint"
+        "⑤ 미사용 객체 스냅샷 감사 · 보안 Lint",
+        "⑥ 버퍼 캐시 · 워밍 (pg_buffercache)"
     };
 
     public static final String LOCAL_DIR = ".dbeaver-pg-lite";
     public static final String CONFIG_FILE = "account-issuer-config.json";
     public static final String SNAPSHOT_DIR = "pg-dba-snapshots";
+    public static final String BUFFERCACHE_PREFIX = "buffercache-";
     public static final String ROLLBACK_DIR = "pg-dba-rollbacks";
     public static final String CACHE_DIR = "cache";
 

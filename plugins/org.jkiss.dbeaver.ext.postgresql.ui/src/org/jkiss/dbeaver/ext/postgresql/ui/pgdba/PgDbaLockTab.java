@@ -16,9 +16,7 @@
  */
 package org.jkiss.dbeaver.ext.postgresql.ui.pgdba;
 
-import org.eclipse.jface.dialogs.InputDialog;
 import org.eclipse.jface.dialogs.MessageDialog;
-import org.eclipse.jface.window.Window;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.CTabFolder;
 import org.eclipse.swt.custom.CTabItem;
@@ -51,7 +49,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Tab 3 — 블로킹 락 트리(pg_blocking_pids) · Idle/좀비 세션 · cancel/terminate · timeout 처방 SQL.
+ * Tab 3 — 블로킹 락 트리(pg_blocking_pids) · Idle/좀비 세션 조회 + 조치 방법 참고용 샘플 SQL(복사 전용).
  */
 public class PgDbaLockTab extends PgDbaAbstractTab {
 
@@ -104,9 +102,8 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
     private Table preparedTable;
     private Combo thresholdCombo;
     private Button includeIdleCheck;
-    private Button cancelButton;
-    private Button terminateButton;
-    private Button prescriptionButton;
+    private Button sessionActionButton;
+    private Text prescriptionText;
     private Label lockSummaryLabel;
 
     public PgDbaLockTab(@NotNull PgDbaDashboardEditor editor) {
@@ -117,14 +114,15 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
     protected void createContent(@NotNull Composite parent) {
         PgDbaOps.createTabBanner(parent,
             "블로킹 락 트리(pg_blocking_pids) · Idle/좀비 세션 · Prepared 트랜잭션 조회",
-            true,
-            "락 트리·세션 표·prepared 표 조회와 [새로고침]·[ALTER ROLE timeout 처방 SQL...](복사만)은 모두 SELECT 전용입니다. "
-                + "실제 변경은 [pg_cancel_backend (쿼리 취소)]·[pg_terminate_backend (세션 종료)] 두 버튼이 선택한 세션에만 실행하며, 확인 창에서 대상 PID·SQL을 보여 줍니다. "
-                + "자기 세션·rdsadmin·background worker는 자동 제외됩니다.");
+            false,
+            "락 트리·세션 표·prepared 표 조회는 모두 SELECT 전용입니다. pg_cancel_backend / pg_terminate_backend / ALTER ROLE timeout 은 "
+                + "이 대시보드에서 실행하지 않으며, 선택한 세션 기준의 조치 샘플 SQL을 [선택 세션 조치 SQL 보기]와 아래 [참고: 조치 샘플 SQL] 탭에서 복사해 "
+                + "SQL 에디터에서 직접 실행하세요. 자기 세션·rdsadmin·background worker는 자동 제외됩니다.",
+            "불러오기 / 새로고침", () -> reload(true));
 
         Composite toolbar = new Composite(parent, SWT.NONE);
         toolbar.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout toolbarLayout = new GridLayout(9, false);
+        GridLayout toolbarLayout = new GridLayout(4, false);
         toolbarLayout.marginWidth = 0;
         toolbarLayout.marginHeight = 0;
         toolbar.setLayout(toolbarLayout);
@@ -139,19 +137,9 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
         includeIdleCheck.setText("idle 세션 포함");
         includeIdleCheck.addListener(SWT.Selection, e -> populateZombieTable());
 
-        Button refreshButton = new Button(toolbar, SWT.PUSH);
-        refreshButton.setText("새로고침");
-        refreshButton.setToolTipText("조회 전용(SELECT) — 락 트리·세션·prepared 트랜잭션을 다시 읽습니다.");
-        refreshButton.addListener(SWT.Selection, e -> reload(true));
-
         lockSummaryLabel = new Label(toolbar, SWT.NONE);
         lockSummaryLabel.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
         lockSummaryLabel.setText("");
-
-        prescriptionButton = new Button(toolbar, SWT.PUSH);
-        prescriptionButton.setText("ALTER ROLE timeout 처방 SQL...");
-        prescriptionButton.setToolTipText("조회·복사 전용(자동 실행 없음) — idle_in_transaction_session_timeout / idle_session_timeout / statement_timeout 처방 SQL문을 만들어 보여 주고 복사만 합니다.");
-        prescriptionButton.addListener(SWT.Selection, e -> showPrescription());
 
         SashForm sash = new SashForm(parent, SWT.VERTICAL);
         sash.setLayoutData(new GridData(GridData.FILL_BOTH));
@@ -172,7 +160,11 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
             TreeColumn column = UIUtils.createTreeColumn(lockTree, SWT.LEFT, treeColumns[i]);
             column.setWidth(treeWidths[i]);
         }
-        lockTree.addListener(SWT.Selection, e -> showTreeDetail());
+        lockTree.addListener(SWT.Selection, e -> {
+            showTreeDetail();
+            updateActionButtons();
+            updatePrescriptionText();
+        });
 
         detailText = new Text(topComposite, SWT.MULTI | SWT.READ_ONLY | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
         GridData detailData = new GridData(GridData.FILL_HORIZONTAL);
@@ -184,12 +176,16 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
         bottomFolder.setSimple(true);
 
         CTabItem zombieTab = new CTabItem(bottomFolder, SWT.NONE);
-        zombieTab.setText("Idle / 좀비 · 장시간 세션 (다중 선택 → cancel/terminate)");
+        zombieTab.setText("Idle / 좀비 · 장시간 세션 (다중 선택 → 조치 SQL 보기)");
         zombieTab.setControl(createZombieComposite(bottomFolder));
 
         CTabItem preparedTab = new CTabItem(bottomFolder, SWT.NONE);
         preparedTab.setText("Prepared transactions (pg_prepared_xacts)");
         preparedTab.setControl(createPreparedComposite(bottomFolder));
+
+        CTabItem prescriptionTab = new CTabItem(bottomFolder, SWT.NONE);
+        prescriptionTab.setText("참고: 조치 샘플 SQL (복사 전용)");
+        prescriptionTab.setControl(createPrescriptionComposite(bottomFolder));
         bottomFolder.setSelection(0);
 
         sash.setWeights(50, 50);
@@ -204,24 +200,19 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
 
         Composite actions = new Composite(composite, SWT.NONE);
         actions.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout actionsLayout = new GridLayout(4, false);
+        GridLayout actionsLayout = new GridLayout(2, false);
         actionsLayout.marginWidth = 0;
         actionsLayout.marginHeight = 0;
         actions.setLayout(actionsLayout);
 
-        cancelButton = new Button(actions, SWT.PUSH);
-        cancelButton.setText("pg_cancel_backend (쿼리 취소)");
-        cancelButton.setToolTipText("변경 실행(세션 영향) — 선택한 세션의 실행 중인 쿼리만 취소합니다. 실행 SQL: SELECT pg_cancel_backend(pid) FROM unnest(ARRAY[...]) — 확인 창에서 대상 세션과 SQL을 보여 줍니다.");
-        cancelButton.addListener(SWT.Selection, e -> cancelOrTerminate(false));
+        sessionActionButton = new Button(actions, SWT.PUSH);
+        sessionActionButton.setText("선택 세션 조치 SQL 보기");
+        sessionActionButton.setToolTipText("조회·복사 전용(자동 실행 없음) — 선택한 세션 PID 기준의 pg_cancel_backend(쿼리 취소) / pg_terminate_backend(세션 종료) 샘플 SQL을 만들어 보여 주고 복사만 합니다. SQL 에디터에서 직접 실행하세요.");
+        sessionActionButton.addListener(SWT.Selection, e -> showSessionActionSql());
 
-        terminateButton = new Button(actions, SWT.PUSH);
-        terminateButton.setText("pg_terminate_backend (세션 종료)");
-        terminateButton.setToolTipText("변경 실행(세션 강제 종료) — 선택한 세션을 끊고 진행 중 트랜잭션을 롤백합니다. 실행 SQL: SELECT pg_terminate_backend(pid) FROM unnest(ARRAY[...]) — 확인 창에서 대상 세션과 SQL을 보여 줍니다.");
-        terminateButton.addListener(SWT.Selection, e -> cancelOrTerminate(true));
-
-        Label hint = new Label(actions, SWT.NONE);
+        Label hint = new Label(actions, SWT.WRAP);
         hint.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        hint.setText("자기 세션 · rdsadmin · background worker는 실행 대상에서 자동 제외됩니다. 확인 창에 대상이 표시됩니다.");
+        hint.setText("자동 실행 없음 — 자기 세션 · rdsadmin · background worker는 샘플 SQL 대상에서 자동 제외됩니다.");
 
         zombieTable = new Table(composite, SWT.MULTI | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
         zombieTable.setLayoutData(new GridData(GridData.FILL_BOTH));
@@ -232,7 +223,39 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
         for (int i = 0; i < columns.length; i++) {
             UIUtils.createTableColumn(zombieTable, SWT.LEFT, columns[i]).setWidth(widths[i]);
         }
-        zombieTable.addListener(SWT.Selection, e -> updateActionButtons());
+        zombieTable.addListener(SWT.Selection, e -> {
+            updateActionButtons();
+            updatePrescriptionText();
+        });
+        return composite;
+    }
+
+    private Composite createPrescriptionComposite(@NotNull Composite parent) {
+        Composite composite = new Composite(parent, SWT.NONE);
+        GridLayout layout = new GridLayout(1, false);
+        layout.marginWidth = 4;
+        layout.marginHeight = 4;
+        composite.setLayout(layout);
+
+        Composite actions = new Composite(composite, SWT.NONE);
+        actions.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        GridLayout actionsLayout = new GridLayout(2, false);
+        actionsLayout.marginWidth = 0;
+        actionsLayout.marginHeight = 0;
+        actions.setLayout(actionsLayout);
+
+        Label hint = new Label(actions, SWT.WRAP);
+        hint.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        hint.setText("참고용 샘플 SQL입니다 — 대시보드는 실행하지 않습니다. 새 세션부터 적용되는 Role timeout 처방과 선택한 세션의 cancel/terminate 샘플을 보여 줍니다.");
+
+        Button copyButton = new Button(actions, SWT.PUSH);
+        copyButton.setText("샘플 SQL 복사");
+        copyButton.setToolTipText("복사 전용(실행 안 함) — 아래 참고 샘플 SQL 전체를 클립보드에 복사합니다.");
+        copyButton.addListener(SWT.Selection, e -> copyPrescription());
+
+        prescriptionText = new Text(composite, SWT.MULTI | SWT.READ_ONLY | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
+        prescriptionText.setLayoutData(new GridData(GridData.FILL_BOTH));
+        UIUtils.applyMonospaceFont(prescriptionText);
         return composite;
     }
 
@@ -258,10 +281,18 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
     }
 
     private void updateActionButtons() {
-        boolean selected = zombieTable != null && !zombieTable.isDisposed() && zombieTable.getSelectionCount() > 0;
-        if (cancelButton != null && !cancelButton.isDisposed()) {
-            cancelButton.setEnabled(selected);
-            terminateButton.setEnabled(selected);
+        boolean selected = false;
+        if (zombieTable != null && !zombieTable.isDisposed() && zombieTable.getSelectionCount() > 0) {
+            selected = true;
+        }
+        if (!selected && lockTree != null && !lockTree.isDisposed()) {
+            TreeItem[] items = lockTree.getSelection();
+            if (items.length > 0 && items[0].getData() instanceof SessionRow) {
+                selected = true;
+            }
+        }
+        if (sessionActionButton != null && !sessionActionButton.isDisposed()) {
+            sessionActionButton.setEnabled(selected);
         }
     }
 
@@ -280,46 +311,82 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
         detailText.setText(text.toString());
     }
 
-    private void showPrescription() {
-        String defaultRole = "";
-        TreeItem[] treeSel = lockTree.getSelection();
-        if (treeSel.length > 0 && treeSel[0].getData() instanceof SessionRow row) {
-            defaultRole = row.user;
-        } else if (zombieTable.getSelectionCount() > 0 && zombieTable.getSelection()[0].getData() instanceof SessionRow zrow) {
-            defaultRole = zrow.user;
+    /**
+     * Builds the read-only reference prescription SQL (Role timeouts + selected session cancel/terminate samples).
+     * Nothing is executed by the dashboard.
+     */
+    @NotNull
+    private String buildPrescriptionSql() {
+        String role = "";
+        List<SessionRow> selected = selectedSessions();
+        if (!selected.isEmpty()) {
+            role = selected.get(0).user;
         }
-        if (defaultRole.isEmpty() && serverInfo != null) {
-            defaultRole = serverInfo.userName;
+        if (role.isEmpty() && serverInfo != null) {
+            role = serverInfo.userName;
         }
-        InputDialog dialog = new InputDialog(root.getShell(), "timeout 처방 SQL",
-            "적용할 역할(애플리케이션 계정) 이름을 입력하세요. 실행하지 않고 SQL만 만들어 복사합니다.", defaultRole, null);
-        if (dialog.open() != Window.OK) {
-            return;
-        }
-        String role = dialog.getValue().trim();
+        StringBuilder sql = new StringBuilder();
+        sql.append("-- 참고용 조치 샘플 SQL — 대시보드는 실행하지 않습니다. SQL 에디터에서 검토 후 직접 실행하세요.\n");
+        sql.append("-- 1) Role timeout 처방: 앞으로 새로 접속하는 세션부터 적용됩니다 (이미 맺힌 세션에는 적용되지 않음).\n");
         if (role.isEmpty()) {
+            sql.append("-- (세션을 선택하거나 연결되면 역할 이름이 여기에 표시됩니다)\n");
+            sql.append("ALTER ROLE <role> SET idle_in_transaction_session_timeout = '5min';\n");
+            sql.append("ALTER ROLE <role> SET idle_session_timeout = '30min';\n");
+            sql.append("ALTER ROLE <role> SET statement_timeout = '60s';\n");
+        } else {
+            String ident = PgDbaSql.quoteIdent(role);
+            sql.append("ALTER ROLE ").append(ident).append(" SET idle_in_transaction_session_timeout = '5min';\n");
+            sql.append("ALTER ROLE ").append(ident).append(" SET idle_session_timeout = '30min';\n");
+            sql.append("ALTER ROLE ").append(ident).append(" SET statement_timeout = '60s';\n");
+        }
+        sql.append("-- idle_in_transaction_session_timeout: 트랜잭션을 열어 둔 idle 세션을 강제 종료 (락·xmin 점유 방지)\n");
+        sql.append("-- idle_session_timeout: PG14+ — 유휴 세션 종료 (PgBouncer 등 풀러 경유 연결이면 풀러 설정을 먼저 확인)\n");
+        sql.append("-- statement_timeout: 장시간 쿼리 상한 (애플리케이션 특성에 맞게 조정)\n\n");
+        sql.append("-- 2) 실행 중인 세션 조치 샘플 (선택한 세션의 실제 PID가 아래에 채워집니다)\n");
+        List<String> pids = new ArrayList<>();
+        for (SessionRow row : selected) {
+            if (!row.isProtected() && !pids.contains(String.valueOf(row.pid))) {
+                pids.add(String.valueOf(row.pid));
+            }
+        }
+        String pidList = pids.isEmpty() ? "<pid>" : String.join(", ", pids);
+        sql.append("-- (A) 실행 중인 쿼리만 취소\n");
+        sql.append("SELECT pg_catalog.pg_cancel_backend(").append(pids.isEmpty() ? "<pid>" : pids.get(0)).append(");\n");
+        sql.append("-- (B) 세션 강제 종료 (진행 중 트랜잭션 롤백)\n");
+        sql.append("SELECT pg_catalog.pg_terminate_backend(").append(pids.isEmpty() ? "<pid>" : pids.get(0)).append(");\n");
+        if (pids.size() > 1) {
+            sql.append("-- 여러 PID를 한 번에:\n");
+            sql.append("SELECT pg_catalog.pg_cancel_backend(p.pid) AS cancel_result, p.pid FROM unnest(ARRAY[").append(pidList).append("]) AS p(pid);\n");
+            sql.append("SELECT pg_catalog.pg_terminate_backend(p.pid) AS terminate_result, p.pid FROM unnest(ARRAY[").append(pidList).append("]) AS p(pid);\n");
+        }
+        return sql.toString();
+    }
+
+    private void updatePrescriptionText() {
+        if (prescriptionText == null || prescriptionText.isDisposed()) {
             return;
         }
-        String ident = PgDbaSql.quoteIdent(role);
-        String sql = "-- " + role + " 역할에 적용할 timeout 처방 (SQL 에디터에서 검토 후 실행)\n"
-            + "ALTER ROLE " + ident + " SET idle_in_transaction_session_timeout = '5min';\n"
-            + "ALTER ROLE " + ident + " SET idle_session_timeout = '30min';\n"
-            + "ALTER ROLE " + ident + " SET statement_timeout = '60s';\n"
-            + "-- idle_in_transaction_session_timeout: 트랜잭션을 열어 둔 idle 세션을 강제 종료 (락·xmin 점유 방지)\n"
-            + "-- idle_session_timeout: PG14+ — 유휴 세션 종료 (PgBouncer 등 풀러 경유 연결이면 풀러 설정을 먼저 확인)\n"
-            + "-- statement_timeout: 장시간 쿼리 상한 (애플리케이션 특성에 맞게 조정)\n";
-        new PgDbaDialogs.TextDialog(root.getShell(), "ALTER ROLE timeout 처방 — " + role,
-            "새 세션(또는 reconnect)부터 적용됩니다. 기존 세션에는 적용되지 않습니다.", sql, true).open();
+        prescriptionText.setText(buildPrescriptionSql());
+    }
+
+    private void copyPrescription() {
+        if (prescriptionText == null || prescriptionText.isDisposed()) {
+            return;
+        }
+        PgDbaOps.copyToClipboard(root.getShell(), prescriptionText.getText());
+        setStatus("참고용 조치 샘플 SQL을 클립보드에 복사했습니다 (실행 안 함).", false);
     }
 
     private List<SessionRow> selectedSessions() {
         List<SessionRow> result = new ArrayList<>();
-        for (TableItem item : zombieTable.getSelection()) {
-            if (item.getData() instanceof SessionRow row) {
-                result.add(row);
+        if (zombieTable != null && !zombieTable.isDisposed()) {
+            for (TableItem item : zombieTable.getSelection()) {
+                if (item.getData() instanceof SessionRow row) {
+                    result.add(row);
+                }
             }
         }
-        if (result.isEmpty()) {
+        if (result.isEmpty() && lockTree != null && !lockTree.isDisposed()) {
             for (TreeItem item : lockTree.getSelection()) {
                 if (item.getData() instanceof SessionRow row) {
                     result.add(row);
@@ -329,7 +396,7 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
         return result;
     }
 
-    private void cancelOrTerminate(boolean terminate) {
+    private void showSessionActionSql() {
         List<SessionRow> selected = selectedSessions();
         List<SessionRow> targetRows = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
@@ -345,8 +412,8 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
             targetRows.add(row);
         }
         if (targetRows.isEmpty()) {
-            MessageDialog.openInformation(root.getShell(), terminate ? "pg_terminate_backend" : "pg_cancel_backend",
-                "실행할 세션이 없습니다." + (skipped.isEmpty() ? " 세션을 먼저 선택하세요." : " 보호 대상 제외: " + String.join(", ", skipped)));
+            MessageDialog.openInformation(root.getShell(), "선택 세션 조치 샘플 SQL",
+                "조치 SQL을 만들 세션이 없습니다." + (skipped.isEmpty() ? " 세션을 먼저 선택하세요." : " 보호 대상 제외: " + String.join(", ", skipped)));
             return;
         }
         StringBuilder pids = new StringBuilder();
@@ -356,22 +423,21 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
                 pids.append(", ");
             }
             pids.append(row.pid);
-            description.append("\n• pid ").append(row.pid).append(" · ").append(row.user).append(" · ").append(row.state)
+            description.append("\n--   pid ").append(row.pid).append(" · ").append(row.user).append(" · ").append(row.state)
                 .append(" · ").append(PgDbaSql.truncate(PgDbaSql.oneLine(row.queryShort), 120));
         }
-        String func = terminate ? "pg_terminate_backend" : "pg_cancel_backend";
-        String fpSql = "SELECT " + func + "(p.pid) AS " + func + ", p.pid FROM unnest(ARRAY[" + pids + "]) AS p(pid);";
-        String warning = terminate
-            ? "세션이 강제 종료됩니다. 진행 중 트랜잭션은 롤백됩니다."
-            : "실행 중인 쿼리만 취소됩니다 (트랜잭션은 유지될 수 있음).";
-        String sqlKind = terminate
-            ? "SELECT 함수 호출 — pg_terminate_backend(pid): 대상 세션 강제 종료 (변경 실행)"
-            : "SELECT 함수 호출 — pg_cancel_backend(pid): 실행 중 쿼리 취소 (변경 실행)";
-        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), requireTarget(), func, sqlKind, fpSql,
-            warning + " 대상:" + description + (skipped.isEmpty() ? "" : "\n제외(보호): " + String.join(", ", skipped)), 30);
-        if (done) {
-            reload(true);
+        StringBuilder sql = new StringBuilder();
+        sql.append("-- 선택한 세션 조치 샘플 SQL — 자동 실행하지 않았습니다. 내용을 확인한 뒤 SQL 에디터에서 직접 실행하세요.\n");
+        sql.append("-- 대상 세션:").append(description).append("\n");
+        if (!skipped.isEmpty()) {
+            sql.append("-- 제외(보호): ").append(String.join(", ", skipped)).append("\n");
         }
+        sql.append("\n-- (A) 실행 중인 쿼리만 취소 (트랜잭션은 유지될 수 있음)\n");
+        sql.append("SELECT pg_catalog.pg_cancel_backend(p.pid) AS cancel_result, p.pid FROM unnest(ARRAY[").append(pids).append("]) AS p(pid);\n");
+        sql.append("\n-- (B) 세션 강제 종료 (진행 중 트랜잭션은 롤백됩니다)\n");
+        sql.append("SELECT pg_catalog.pg_terminate_backend(p.pid) AS terminate_result, p.pid FROM unnest(ARRAY[").append(pids).append("]) AS p(pid);\n");
+        new PgDbaDialogs.TextDialog(root.getShell(), "선택 세션 조치 샘플 SQL",
+            "복사해 SQL 에디터에서 직접 실행하세요. 자기 세션·rdsadmin·background worker는 대상에서 제외했습니다.", sql.toString(), true).open();
     }
 
     // ------------------------------------------------------------------ load
@@ -498,6 +564,33 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
         populateZombieTable();
         populatePreparedTable();
         updateActionButtons();
+        updatePrescriptionText();
+    }
+
+    @Override
+    protected void onTargetReset() {
+        synchronized (sessions) {
+            sessions.clear();
+            preparedRows.clear();
+            zombieRows.clear();
+        }
+        if (lockTree != null && !lockTree.isDisposed()) {
+            lockTree.removeAll();
+        }
+        if (zombieTable != null && !zombieTable.isDisposed()) {
+            zombieTable.removeAll();
+        }
+        if (preparedTable != null && !preparedTable.isDisposed()) {
+            preparedTable.removeAll();
+        }
+        if (detailText != null && !detailText.isDisposed()) {
+            detailText.setText("");
+        }
+        if (lockSummaryLabel != null && !lockSummaryLabel.isDisposed()) {
+            lockSummaryLabel.setText("");
+        }
+        updateActionButtons();
+        updatePrescriptionText();
     }
 
     private void populateLockTree() {
@@ -564,6 +657,12 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
         }
         lockSummaryLabel.setText("세션 " + sessions.size() + "개 · 락 대기 " + blockingCount + "개 · prepared " + preparedRows.size() + "개");
         setStatus("락 트리 · 좀비 세션 갱신 " + PgDbaSql.nowText(), false);
+        if (lockTree.getItemCount() > 0 && lockTree.getSelection().length == 0) {
+            lockTree.select(lockTree.getItem(0));
+            showTreeDetail();
+        }
+        updateActionButtons();
+        updatePrescriptionText();
     }
 
     private TreeItem addTreeNode(

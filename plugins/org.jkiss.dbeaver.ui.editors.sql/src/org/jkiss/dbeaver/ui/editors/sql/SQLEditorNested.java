@@ -39,6 +39,7 @@ import org.eclipse.ui.texteditor.IDocumentProvider;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
+import org.jkiss.dbeaver.model.DBPForceRefreshable;
 import org.jkiss.dbeaver.model.exec.DBCExecutionContext;
 import org.jkiss.dbeaver.model.exec.compile.DBCCompileLog;
 import org.jkiss.dbeaver.model.exec.compile.DBCSourceHost;
@@ -293,7 +294,13 @@ public abstract class SQLEditorNested<T extends DBSObject>
         public void fillCustomActions(@NotNull IContributionManager contributionManager) {
             IWorkbenchPartSite site = getSite();
             if (site != null) {
-                DatabaseEditorUtils.contributeStandardEditorActions(site, contributionManager);
+                // Objects that support full refresh (PostgreSQL tables, functions, schemas, ...) are refreshed with
+                // cache invalidation by F5 here too, so the bottom toolbar button must say so (Ctrl+Shift+F5)
+                // instead of the generic "refresh editor content (F5)" tooltip.
+                DatabaseEditorUtils.contributeStandardEditorActions(
+                    site,
+                    contributionManager,
+                    getSourceObject() instanceof DBPForceRefreshable);
             }
             contributeEditorCommands(contributionManager);
         }

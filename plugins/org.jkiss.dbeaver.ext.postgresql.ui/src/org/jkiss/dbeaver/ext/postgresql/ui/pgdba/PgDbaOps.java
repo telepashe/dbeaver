@@ -23,6 +23,7 @@ import org.eclipse.swt.graphics.Font;
 import org.eclipse.swt.graphics.FontData;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
+import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Label;
@@ -55,9 +56,8 @@ public final class PgDbaOps {
     }
 
     /**
-     * One-line safety banner shown at the top of every PG DBA dashboard tab: a badge telling whether the tab is
-     * read-only (SELECT) or also contains change-executing actions, plus a one-line summary of what the tab does
-     * and which buttons actually change something.
+     * Tab banner with the read-only/change badge on its own line, the summary on the line below it and an
+     * optional in-tab load/refresh button on the right.
      */
     @NotNull
     public static Composite createTabBanner(
@@ -66,15 +66,43 @@ public final class PgDbaOps {
         boolean includesChanges,
         @NotNull String detail
     ) {
+        return createTabBanner(parent, summary, includesChanges, detail, null, null);
+    }
+
+    /**
+     * Same as {@link #createTabBanner(Composite, String, boolean, String)} with an in-tab manual load/refresh
+     * button at the right end of the banner row. Tabs do not load heavy queries automatically when the dashboard
+     * opens — the user triggers them with this button (or an explicit header refresh).
+     */
+    @NotNull
+    public static Composite createTabBanner(
+        @NotNull Composite parent,
+        @NotNull String summary,
+        boolean includesChanges,
+        @NotNull String detail,
+        @Nullable String buttonText,
+        @Nullable Runnable buttonAction
+    ) {
         Composite banner = new Composite(parent, SWT.NONE);
         banner.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout layout = new GridLayout(2, false);
+        GridLayout layout = new GridLayout(buttonText == null ? 1 : 2, false);
         layout.marginWidth = 0;
         layout.marginHeight = 0;
         layout.horizontalSpacing = 8;
         banner.setLayout(layout);
 
-        Label badge = new Label(banner, SWT.NONE);
+        Composite textBlock = new Composite(banner, SWT.NONE);
+        GridData blockData = new GridData(GridData.FILL_HORIZONTAL);
+        blockData.horizontalAlignment = GridData.FILL;
+        blockData.grabExcessHorizontalSpace = true;
+        textBlock.setLayoutData(blockData);
+        GridLayout blockLayout = new GridLayout(1, false);
+        blockLayout.marginWidth = 0;
+        blockLayout.marginHeight = 0;
+        blockLayout.verticalSpacing = 2;
+        textBlock.setLayout(blockLayout);
+
+        Label badge = new Label(textBlock, SWT.NONE);
         badge.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
         Font base = badge.getFont();
         if (base != null && !base.isDisposed()) {
@@ -90,13 +118,25 @@ public final class PgDbaOps {
         badge.setText(includesChanges ? "[조회 전용 SELECT + 변경 실행 포함]" : "[조회 전용 SELECT]");
         badge.setToolTipText(includesChanges
             ? "기본 조회는 SELECT만 수행하지만, 이 탭에는 실제로 DB를 변경하는 버튼이 포함되어 있습니다. 변경 버튼은 누르기 전에 실행될 SQL과 변경 여부를 확인 창으로 보여 줍니다."
-            : "이 탭은 SELECT 조회만 수행하며 DB를 변경하지 않습니다.");
+            : "이 탭은 SELECT 조회와 참고용 샘플 SQL 생성만 수행하며 DB를 변경하지 않습니다.");
 
-        Label text = new Label(banner, SWT.WRAP);
+        // Badge and description are on separate lines (2-row layout) so the long description never runs
+        // directly behind the badge.
+        Label text = new Label(textBlock, SWT.WRAP);
         GridData textData = new GridData(GridData.FILL_HORIZONTAL);
         textData.widthHint = 820;
         text.setLayoutData(textData);
         text.setText(summary + " — " + detail);
+
+        if (buttonText != null) {
+            Button loadButton = new Button(banner, SWT.PUSH);
+            loadButton.setLayoutData(new GridData(SWT.RIGHT, SWT.TOP, false, false));
+            loadButton.setText(buttonText);
+            loadButton.setToolTipText("조회 전용(SELECT) — 이 탭의 데이터를 지금 조회합니다. 대시보드를 열 때는 자동으로 조회하지 않습니다.");
+            if (buttonAction != null) {
+                loadButton.addListener(SWT.Selection, e -> buttonAction.run());
+            }
+        }
         return banner;
     }
 
