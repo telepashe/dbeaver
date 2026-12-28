@@ -38,6 +38,7 @@ import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreDataSource;
+import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 import org.jkiss.dbeaver.model.runtime.AbstractJob;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 import org.jkiss.dbeaver.ui.IRefreshablePart;
@@ -73,7 +74,7 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
     private final CTabItem[] tabItems = new CTabItem[PgDbaConstants.TAB_IDS.length];
     private final PgDbaAbstractTab[] tabs = new PgDbaAbstractTab[PgDbaConstants.TAB_IDS.length];
 
-    private final List<PostgreDataSource> dataSources = new ArrayList<>();
+    private final List<DBPDataSourceContainer> dataSources = new ArrayList<>();
     private volatile PgDbaTarget target;
     private volatile PgDbaServerInfo serverInfo;
     private volatile PgDbaLocalStore.IssuerConfig config = new PgDbaLocalStore.IssuerConfig();
@@ -219,28 +220,63 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
 
     private void loadDataSources() {
         dataSources.clear();
-        dataSources.addAll(PgDbaTarget.listPostgresDataSources());
+        dataSources.addAll(PgDbaTarget.listPostgresDataSourceContainers());
+        dataSourceCombo.setItems(buildDataSourceItems());
+    }
+
+    private String[] buildDataSourceItems() {
         String[] items = new String[dataSources.size()];
         for (int i = 0; i < dataSources.size(); i++) {
-            PostgreDataSource ds = dataSources.get(i);
-            items[i] = ds.getContainer().getName() + (ds.getContainer().isConnected() ? "" : " (미연결)");
+            DBPDataSourceContainer container = dataSources.get(i);
+            items[i] = container.getName() + (container.isConnected() ? "" : " (미연결)");
         }
-        dataSourceCombo.setItems(items);
+        return items;
     }
 
     private void selectTargetInCombo() {
-        if (target == null) {
-            if (!dataSources.isEmpty()) {
-                dataSourceCombo.select(0);
+        selectTargetInCombo(target);
+    }
+
+    /**
+     * Selects the data source of {@code wanted} in the connection combo. Matching uses container identity first,
+     * then container id/name, so it still works when a target came from an editor context (a different wrapper
+     * instance or project) instead of the combo's own list. When the target is missing from the list, its container
+     * is inserted at the top so the combo never appears blank while a connection is active.
+     */
+    private void selectTargetInCombo(@Nullable PgDbaTarget wanted) {
+        int index = indexOfTarget(wanted);
+        if (index < 0 && wanted != null && wanted.dataSource != null) {
+            DBPDataSourceContainer container = wanted.dataSource.getContainer();
+            if (container != null) {
+                dataSources.add(0, container);
+                dataSourceCombo.setItems(buildDataSourceItems());
+                index = 0;
             }
-            return;
         }
+        if (index < 0 && !dataSources.isEmpty()) {
+            index = 0;
+        }
+        if (index >= 0 && index < dataSourceCombo.getItemCount()) {
+            dataSourceCombo.select(index);
+        }
+    }
+
+    private int indexOfTarget(@Nullable PgDbaTarget wanted) {
+        if (wanted == null || wanted.dataSource == null || wanted.dataSource.getContainer() == null) {
+            return -1;
+        }
+        DBPDataSourceContainer targetContainer = wanted.dataSource.getContainer();
+        String targetId = targetContainer.getId();
+        String targetName = targetContainer.getName();
         for (int i = 0; i < dataSources.size(); i++) {
-            if (dataSources.get(i) == target.dataSource) {
-                dataSourceCombo.select(i);
-                return;
+            DBPDataSourceContainer container = dataSources.get(i);
+            if (container == targetContainer
+                || (targetId != null && targetId.equals(container.getId()))
+                || (targetName != null && targetName.equals(container.getName()))) {
+                return i;
             }
         }
+        return -1;
     }
 
     private void updateModeComboFromConfig() {
@@ -300,15 +336,15 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         if (index < 0 || index >= dataSources.size()) {
             return;
         }
-        PostgreDataSource selected = dataSources.get(index);
-        if (!selected.getContainer().isConnected()) {
+        final DBPDataSourceContainer container = dataSources.get(index);
+        if (!container.isConnected()) {
             setLastRefresh("연결하는 중...");
             AbstractJob job = new AbstractJob("PG DBA 연결") {
                 @Override
                 protected IStatus run(@NotNull DBRProgressMonitor monitor) {
                     Throwable error = null;
                     try {
-                        selected.getContainer().connect(monitor, false, false);
+                        container.connect(monitor, false, false);
                     } catch (Throwable e) {
                         error = e;
                     }
@@ -322,8 +358,14 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
                             setLastRefresh("연결 실패");
                             return;
                         }
-                        reloadDataSourcesKeepSelection(selected);
+                        if (!(container.getDataSource() instanceof PostgreDataSource selected)) {
+                            setWarning("연결했지만 PostgreSQL 데이터소스를 찾을 수 없습니다: " + container.getName());
+                            setLastRefresh("연결 실패");
+                            return;
+                        }
+                        loadDataSources();
                         target = PgDbaTarget.of(selected, selected.getDefaultInstance(), target == null ? null : target.defaultSchema);
+                        selectTargetInCombo();
                         serverInfo = null;
                         doRefresh(true);
                     });
@@ -332,20 +374,11 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
             };
             job.setUser(false);
             job.schedule();
-        } else {
+        } else if (container.getDataSource() instanceof PostgreDataSource selected) {
             target = PgDbaTarget.of(selected, selected.getDefaultInstance(), target == null ? null : target.defaultSchema);
+            selectTargetInCombo();
             serverInfo = null;
             doRefresh(true);
-        }
-    }
-
-    private void reloadDataSourcesKeepSelection(@NotNull PostgreDataSource selected) {
-        loadDataSources();
-        for (int i = 0; i < dataSources.size(); i++) {
-            if (dataSources.get(i) == selected) {
-                dataSourceCombo.select(i);
-                return;
-            }
         }
     }
 
@@ -392,12 +425,7 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
             return;
         }
         loadDataSources();
-        for (int i = 0; i < dataSources.size(); i++) {
-            if (dataSources.get(i) == newTarget.dataSource) {
-                dataSourceCombo.select(i);
-                break;
-            }
-        }
+        selectTargetInCombo(newTarget);
         if (target == null || target.dataSource != newTarget.dataSource || target.database != newTarget.database) {
             target = newTarget;
             serverInfo = null;

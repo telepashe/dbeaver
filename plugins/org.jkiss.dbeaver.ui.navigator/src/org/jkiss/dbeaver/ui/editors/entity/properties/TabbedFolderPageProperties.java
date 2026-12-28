@@ -38,6 +38,7 @@ import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.model.DBPEvent;
 import org.jkiss.dbeaver.model.DBPEventListener;
+import org.jkiss.dbeaver.model.DBPForceRefreshable;
 import org.jkiss.dbeaver.model.DBUtils;
 import org.jkiss.dbeaver.model.preferences.DBPPropertyDescriptor;
 import org.jkiss.dbeaver.model.preferences.DBPPropertySource;
@@ -253,7 +254,10 @@ public class TabbedFolderPageProperties extends TabbedFolderPage implements IRef
         public void fillCustomActions(@NotNull IContributionManager contributionManager) {
             super.fillCustomActions(contributionManager);
             if (part != null) {
-                DatabaseEditorUtils.contributeStandardEditorActions(part.getSite(), contributionManager);
+                DatabaseEditorUtils.contributeStandardEditorActions(
+                    part.getSite(),
+                    contributionManager,
+                    input != null && input.getDatabaseObject() instanceof DBPForceRefreshable);
             }
         }
 

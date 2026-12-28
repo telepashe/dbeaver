@@ -38,7 +38,6 @@ import org.jkiss.dbeaver.ui.dialogs.BaseDialog;
 
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.stream.Collectors;
 
 /**
  * Small reusable dialogs of the PG DBA tools.
@@ -324,8 +323,10 @@ public final class PgDbaDialogs {
         private Text defaultTeamText;
         private Text serviceNameText;
         private Text consoleUrlText;
+        private Text commentTemplateText;
         private Spinner validDaysSpinner;
         private Text guideTemplateText;
+        private Text sqlTemplateText;
 
         public AccountTemplateSettingsDialog(@Nullable Shell parentShell, @NotNull PgDbaLocalStore.IssuerConfig config) {
             super(parentShell, "PG DBA 계정 양식 · 안내문 설정 (로컬 JSON)", null);
@@ -339,7 +340,7 @@ public final class PgDbaDialogs {
         @Override
         protected Point getInitialSize() {
             Point size = super.getInitialSize();
-            return new Point(Math.max(size.x, 880), Math.max(size.y, 680));
+            return new Point(Math.max(size.x, 920), Math.max(size.y, 880));
         }
 
         @Override
@@ -350,10 +351,7 @@ public final class PgDbaDialogs {
 
         @Override
         protected void okPressed() {
-            config.orgPrefixes = Arrays.stream(prefixesText.getText().split(","))
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .collect(Collectors.toCollection(java.util.ArrayList::new));
+            config.orgPrefixes = PgDbaLocalStore.sanitizeOrgPrefixes(Arrays.asList(prefixesText.getText().split(",")));
             config.rolePattern = rolePatternText.getText().trim();
             config.emailPattern = emailPatternText.getText().trim();
             config.emailDomain = emailDomainText.getText().trim();
@@ -362,6 +360,14 @@ public final class PgDbaDialogs {
             config.serviceName = serviceNameText.getText().trim();
             config.consoleUrl = consoleUrlText.getText().trim();
             config.defaultValidDays = validDaysSpinner.getSelection();
+            config.commentTemplate = commentTemplateText.getText().trim();
+            if (config.commentTemplate.isEmpty()) {
+                config.commentTemplate = PgDbaLocalStore.DEFAULT_COMMENT_TEMPLATE;
+            }
+            config.sqlTemplate = sqlTemplateText.getText().strip();
+            if (config.sqlTemplate.isEmpty()) {
+                config.sqlTemplate = PgDbaLocalStore.DEFAULT_SQL_TEMPLATE;
+            }
             config.guideTemplate = guideTemplateText.getText();
             try {
                 PgDbaLocalStore.saveConfig(config);
@@ -379,16 +385,16 @@ public final class PgDbaDialogs {
         protected Composite createDialogArea(@NotNull Composite parent) {
             Composite area = super.createDialogArea(parent);
             GridData data = new GridData(GridData.FILL_BOTH);
-            data.widthHint = 800;
-            data.heightHint = 560;
+            data.widthHint = 860;
+            data.heightHint = 780;
             area.setLayoutData(data);
 
             Label info = new Label(area, SWT.WRAP);
             GridData infoData = new GridData(GridData.FILL_HORIZONTAL);
-            infoData.widthHint = 760;
+            infoData.widthHint = 820;
             info.setLayoutData(infoData);
             info.setText("저장 위치: " + PgDbaLocalStore.configFile()
-                + "\n계정 발급(SQL 추출·안내문)에만 쓰이는 양식입니다. 소속 접두어·사내 도메인·초기 비밀번호·안내문 템플릿은 이 PC의 이 파일에만 저장됩니다 (플러그인 코드/리포지토리에 포함되지 않음).");
+                + "\n계정 발급(SQL 추출·안내문)에만 쓰이는 양식입니다. 소속 접두어·사내 도메인·초기 비밀번호·Comment 양식·SQL 템플릿·안내문 템플릿은 이 PC의 이 파일에만 저장됩니다 (플러그인 코드/리포지토리에 포함되지 않음).");
 
             Composite form = new Composite(area, SWT.NONE);
             form.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
@@ -408,6 +414,21 @@ public final class PgDbaDialogs {
             emailDomainText = addTextField(form, "이메일 도메인", config.emailDomain, 30, 1);
             defaultPasswordText = addTextField(form, "기본 초기 비밀번호", config.defaultPassword, 30, 1);
             defaultTeamText = addTextField(form, "기본 팀", config.defaultTeam, 30, 1);
+
+            Label commentLabel = new Label(form, SWT.NONE);
+            commentLabel.setText("Comment 양식");
+            commentLabel.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 1, 1));
+            commentTemplateText = new Text(form, SWT.SINGLE | SWT.BORDER);
+            GridData commentData = new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1);
+            commentData.widthHint = 200;
+            commentTemplateText.setLayoutData(commentData);
+            commentTemplateText.setText(config.commentTemplate == null ? PgDbaLocalStore.DEFAULT_COMMENT_TEMPLATE : config.commentTemplate);
+            commentTemplateText.setToolTipText("COMMENT ON ROLE 문구 양식 — 사용 가능: {prefix}, {id}, {team}, {name}, {email}. 기본값: " + PgDbaLocalStore.DEFAULT_COMMENT_TEMPLATE);
+            Button commentResetButton = new Button(form, SWT.PUSH);
+            commentResetButton.setText("기본값 복원");
+            commentResetButton.setToolTipText("Comment 양식을 기본값(" + PgDbaLocalStore.DEFAULT_COMMENT_TEMPLATE + ")으로 되돌립니다.");
+            commentResetButton.addListener(SWT.Selection, e -> commentTemplateText.setText(PgDbaLocalStore.DEFAULT_COMMENT_TEMPLATE));
+
             serviceNameText = addTextField(form, "서비스 이름 (안내문 {service})", config.serviceName, 30, 1);
             consoleUrlText = addTextField(form, "콘솔/접속 URL (안내문 참고용)", config.consoleUrl, 40, 3);
 
@@ -416,10 +437,38 @@ public final class PgDbaDialogs {
             Label guideLabel = new Label(area, SWT.NONE);
             guideLabel.setText("발급 안내문 템플릿 — 사용 가능한 치환자: {id}, {email}, {password}, {valid_days}, {team}, {name}, {service}, {console_url}");
             guideTemplateText = new Text(area, SWT.MULTI | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
-            GridData guideData = new GridData(GridData.FILL_BOTH);
-            guideData.heightHint = 180;
+            GridData guideData = new GridData(GridData.FILL_HORIZONTAL);
+            guideData.heightHint = 130;
             guideTemplateText.setLayoutData(guideData);
             guideTemplateText.setText(config.guideTemplate);
+
+            Composite sqlHeader = new Composite(area, SWT.NONE);
+            sqlHeader.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+            GridLayout sqlHeaderLayout = new GridLayout(2, false);
+            sqlHeaderLayout.marginWidth = 0;
+            sqlHeaderLayout.marginHeight = 0;
+            sqlHeader.setLayout(sqlHeaderLayout);
+
+            Label sqlLabel = new Label(sqlHeader, SWT.WRAP);
+            GridData sqlLabelData = new GridData(GridData.FILL_HORIZONTAL);
+            sqlLabelData.widthHint = 600;
+            sqlLabel.setLayoutData(sqlLabelData);
+            sqlLabel.setText("계정 발급 SQL 템플릿 — 사용 가능한 치환자: {role}(따옴표 처리된 아이디), {roleLiteral}(문자열 리터럴), "
+                + "{password}·{comment}(문자열 리터럴), {validDays}(일수), {grantBlock}(GRANT 문 블록), {db}(대상 DB 이름)");
+
+            Button sqlResetButton = new Button(sqlHeader, SWT.PUSH);
+            sqlResetButton.setText("기본값 복원");
+            sqlResetButton.setToolTipText("계정 발급 SQL 템플릿을 기본값으로 되돌립니다.");
+            sqlResetButton.addListener(SWT.Selection, e -> sqlTemplateText.setText(PgDbaLocalStore.DEFAULT_SQL_TEMPLATE));
+
+            sqlTemplateText = new Text(area, SWT.MULTI | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
+            GridData sqlData = new GridData(GridData.FILL_HORIZONTAL);
+            sqlData.widthHint = 760;
+            sqlData.heightHint = 180;
+            sqlTemplateText.setLayoutData(sqlData);
+            UIUtils.applyMonospaceFont(sqlTemplateText);
+            sqlTemplateText.setText(config.sqlTemplate == null ? PgDbaLocalStore.DEFAULT_SQL_TEMPLATE : config.sqlTemplate);
+            sqlTemplateText.setToolTipText("계정 발급 SQL 전체 템플릿입니다. 미리보기·복사·SQL 에디터로 열기 전에 위 치환자가 실제 값(따옴표 처리 포함)으로 바뀝니다.");
             return area;
         }
     }

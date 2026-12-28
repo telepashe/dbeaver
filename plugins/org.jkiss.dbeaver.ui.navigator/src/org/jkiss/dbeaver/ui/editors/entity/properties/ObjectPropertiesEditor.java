@@ -44,6 +44,7 @@ import org.jkiss.dbeaver.model.DBPDataSource;
 import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 import org.jkiss.dbeaver.model.DBPEvent;
 import org.jkiss.dbeaver.model.DBPEventListener;
+import org.jkiss.dbeaver.model.DBPForceRefreshable;
 import org.jkiss.dbeaver.model.app.DBPDataSourceRegistry;
 import org.jkiss.dbeaver.model.navigator.*;
 import org.jkiss.dbeaver.model.navigator.meta.DBXTreeFolder;
@@ -124,7 +125,10 @@ public class ObjectPropertiesEditor extends AbstractDatabaseObjectEditor<DBSObje
 
                 if (propertiesPanel != null && folderComposite == null) {
                     // We have object editor and no folders - contribute default actions
-                    DatabaseEditorUtils.contributeStandardEditorActions(getSite(), contributionManager);
+                    DatabaseEditorUtils.contributeStandardEditorActions(
+                        getSite(),
+                        contributionManager,
+                        getDatabaseObject() instanceof DBPForceRefreshable);
                 }
                 createPropertyRefreshAction(contributionManager);
             }

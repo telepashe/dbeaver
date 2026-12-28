@@ -16,6 +16,9 @@
  */
 package org.jkiss.dbeaver.ui.editors;
 
+import org.eclipse.jface.action.Action;
+import org.eclipse.jface.action.ActionContributionItem;
+import org.eclipse.jface.action.IContributionItem;
 import org.eclipse.jface.action.IContributionManager;
 import org.eclipse.jface.action.ToolBarManager;
 import org.eclipse.swt.custom.CTabFolder;
@@ -24,12 +27,18 @@ import org.eclipse.swt.widgets.Composite;
 import org.eclipse.ui.IEditorPart;
 import org.eclipse.ui.IWorkbenchCommandConstants;
 import org.eclipse.ui.IWorkbenchSite;
+import org.eclipse.ui.IWorkbenchWindow;
+import org.eclipse.ui.PlatformUI;
+import org.eclipse.ui.handlers.IHandlerService;
 import org.eclipse.ui.internal.WorkbenchMessages;
+import org.jkiss.code.NotNull;
+import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.model.DBPContextProvider;
 import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 import org.jkiss.dbeaver.model.DBPDataSourceContainerProvider;
 import org.jkiss.dbeaver.model.exec.DBCExecutionContext;
 import org.jkiss.dbeaver.ui.ActionUtils;
+import org.jkiss.dbeaver.ui.DBeaverIcons;
 import org.jkiss.dbeaver.ui.UIIcon;
 import org.jkiss.dbeaver.ui.UIUtils;
 import org.jkiss.dbeaver.ui.controls.ToolbarSeparatorContribution;
@@ -40,6 +49,9 @@ import org.jkiss.dbeaver.ui.editors.internal.EditorsMessages;
  * DB editor utils
  */
 public class DatabaseEditorUtils {
+
+    private static final Log log = Log.getLog(DatabaseEditorUtils.class);
+    private static final String FORCE_FULL_REFRESH_COMMAND_ID = "org.jkiss.dbeaver.ext.postgresql.ui.forceFullRefresh";
 
     // Associates editor with datasource
     public static void setPartBackground(IEditorPart editor, Composite composite) {
@@ -81,14 +93,34 @@ public class DatabaseEditorUtils {
     }
 
     public static void contributeStandardEditorActions(IWorkbenchSite workbenchSite, IContributionManager contributionManager) {
-        contributionManager.add(ActionUtils.makeCommandContribution(
-            workbenchSite,
-            IWorkbenchCommandConstants.FILE_REFRESH,
-            EditorsMessages.database_editor_command_refresh_name,
-            UIIcon.REFRESH,
-            EditorsMessages.database_editor_command_refresh_tip,
-            true
-        ));
+        contributeStandardEditorActions(workbenchSite, contributionManager, false);
+    }
+
+    /**
+     * Contributes the standard Refresh/Save/Revert actions of database editors.
+     * <p>
+     * For objects implementing {@code DBPForceRefreshable} the regular Refresh (F5) invalidates cached metadata
+     * and re-reads the object from the database, i.e. it behaves like the explicit force full refresh command.
+     * In that case the refresh action gets a tooltip naming the force refresh shortcut (Ctrl+Shift+F5) instead of
+     * the F5 accelerator that CommandContributionItem would append for {@code org.eclipse.ui.file.refresh}.
+     */
+    public static void contributeStandardEditorActions(
+        IWorkbenchSite workbenchSite,
+        IContributionManager contributionManager,
+        boolean forceRefresh
+    ) {
+        if (forceRefresh) {
+            contributionManager.add(createForceRefreshContribution(workbenchSite));
+        } else {
+            contributionManager.add(ActionUtils.makeCommandContribution(
+                workbenchSite,
+                IWorkbenchCommandConstants.FILE_REFRESH,
+                EditorsMessages.database_editor_command_refresh_name,
+                UIIcon.REFRESH,
+                EditorsMessages.database_editor_command_refresh_tip,
+                true
+            ));
+        }
         if (contributionManager instanceof ToolBarManager) {
             contributionManager.add(new ToolbarSeparatorContribution(true));
         }
@@ -113,4 +145,52 @@ public class DatabaseEditorUtils {
         }
     }
 
+    @NotNull
+    private static IContributionItem createForceRefreshContribution(@NotNull IWorkbenchSite workbenchSite) {
+        String shortcut = findForceRefreshShortcut(workbenchSite);
+        Action action = new Action(EditorsMessages.database_editor_command_force_refresh_name) {
+            @Override
+            public void run() {
+                // Run the regular refresh command so the editor's existing force-refresh path (confirmation for
+                // dirty editors, cache invalidation and property reload) is executed unchanged.
+                IHandlerService handlerService = workbenchSite.getService(IHandlerService.class);
+                IWorkbenchWindow window = workbenchSite.getWorkbenchWindow();
+                if (handlerService == null && window != null) {
+                    handlerService = window.getService(IHandlerService.class);
+                }
+                if (handlerService == null) {
+                    handlerService = PlatformUI.getWorkbench().getService(IHandlerService.class);
+                }
+                if (handlerService == null) {
+                    return;
+                }
+                try {
+                    handlerService.executeCommand(IWorkbenchCommandConstants.FILE_REFRESH, null);
+                } catch (Exception e) {
+                    log.error("Error executing refresh command", e);
+                }
+            }
+        };
+        action.setToolTipText(EditorsMessages.database_editor_command_force_refresh_tip + " (" + shortcut + ")");
+        action.setImageDescriptor(DBeaverIcons.getImageDescriptor(UIIcon.REFRESH));
+        ActionContributionItem item = new ActionContributionItem(action);
+        // Keep the same icon+label presentation as the command contribution it replaces (showText = true).
+        item.setMode(ActionContributionItem.MODE_FORCE_TEXT);
+        return item;
+    }
+
+    @NotNull
+    private static String findForceRefreshShortcut(@NotNull IWorkbenchSite workbenchSite) {
+        String shortcut = ActionUtils.findCommandDescription(FORCE_FULL_REFRESH_COMMAND_ID, workbenchSite, true);
+        if (shortcut == null || shortcut.isBlank()) {
+            IWorkbenchWindow window = workbenchSite.getWorkbenchWindow();
+            if (window != null) {
+                shortcut = ActionUtils.findCommandDescription(FORCE_FULL_REFRESH_COMMAND_ID, window, true);
+            }
+        }
+        if (shortcut == null || shortcut.isBlank()) {
+            shortcut = "Ctrl+Shift+F5";
+        }
+        return shortcut;
+    }
 }

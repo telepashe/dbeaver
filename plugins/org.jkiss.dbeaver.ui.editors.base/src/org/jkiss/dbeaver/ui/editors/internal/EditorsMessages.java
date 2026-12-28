@@ -45,6 +45,8 @@ public class EditorsMessages extends NLS {
     public static String database_editor_command_revert_tip;
     public static String database_editor_command_refresh_name;
     public static String database_editor_command_refresh_tip;
+    public static String database_editor_command_force_refresh_name;
+    public static String database_editor_command_force_refresh_tip;
 
     public static String database_editor_project;
 

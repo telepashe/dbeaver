@@ -48,6 +48,25 @@ public final class PgDbaLocalStore {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     private static final DateTimeFormatter FILE_STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
+    /** Default organization prefixes used when the local config has none. */
+    public static final List<String> DEFAULT_ORG_PREFIXES = List.of("rf", "win");
+    /** {prefix}, {id}, {team}, {name}, {email} */
+    public static final String DEFAULT_COMMENT_TEMPLATE = "{team} {name} <{email}>";
+    /**
+     * {db}, {role} (quoted identifier), {roleLiteral} (single-quoted string literal), {password} and {comment}
+     * (single-quoted string literals), {validDays}, {grantBlock}
+     */
+    public static final String DEFAULT_SQL_TEMPLATE =
+        "-- 계정 발급 SQL (대상 DB: {db}) — 자동으로 실행되지 않았습니다. 내용을 확인한 뒤 SQL 에디터에서 직접 실행하세요.\n"
+            + "CREATE ROLE {role} WITH LOGIN PASSWORD {password};\n"
+            + "COMMENT ON ROLE {role} IS {comment};\n"
+            + "DO $$\n"
+            + "BEGIN\n"
+            + "    EXECUTE format('ALTER ROLE %I VALID UNTIL %L', {roleLiteral}, now() + interval '{validDays} days');\n"
+            + "END\n"
+            + "$$;\n"
+            + "{grantBlock}";
+
     private PgDbaLocalStore() {
     }
 
@@ -55,7 +74,7 @@ public final class PgDbaLocalStore {
      * Account issuer settings kept in {@code account-issuer-config.json}.
      */
     public static final class IssuerConfig {
-        public List<String> orgPrefixes = new ArrayList<>(List.of("rf", "win"));
+        public List<String> orgPrefixes = new ArrayList<>(DEFAULT_ORG_PREFIXES);
         public String emailDomain = "example.com";
         /** {prefix}, {id}, {domain} */
         public String emailPattern = "{prefix}.{id}@{domain}";
@@ -66,6 +85,10 @@ public final class PgDbaLocalStore {
         public String defaultTeam = "";
         public String serviceName = "";
         public String consoleUrl = "";
+        /** COMMENT ON ROLE 문구 양식 — {prefix}, {id}, {team}, {name}, {email} */
+        public String commentTemplate = DEFAULT_COMMENT_TEMPLATE;
+        /** 계정 발급 SQL 전체 템플릿 — {db}, {role}, {roleLiteral}, {password}, {comment}, {validDays}, {grantBlock} */
+        public String sqlTemplate = DEFAULT_SQL_TEMPLATE;
         public String guideTemplate =
             "안녕하세요 {name}님,\n\n"
                 + "{service} 계정이 발급되었습니다.\n\n"
@@ -117,9 +140,7 @@ public final class PgDbaLocalStore {
             if (config == null) {
                 return new IssuerConfig();
             }
-            if (config.orgPrefixes == null) {
-                config.orgPrefixes = new ArrayList<>(List.of("rf", "win"));
-            }
+            config.orgPrefixes = sanitizeOrgPrefixes(config.orgPrefixes);
             if (config.emailDomain == null) {
                 config.emailDomain = "example.com";
             }
@@ -131,6 +152,12 @@ public final class PgDbaLocalStore {
             }
             if (config.guideTemplate == null) {
                 config.guideTemplate = new IssuerConfig().guideTemplate;
+            }
+            if (config.commentTemplate == null || config.commentTemplate.isBlank()) {
+                config.commentTemplate = DEFAULT_COMMENT_TEMPLATE;
+            }
+            if (config.sqlTemplate == null || config.sqlTemplate.isBlank()) {
+                config.sqlTemplate = DEFAULT_SQL_TEMPLATE;
             }
             if (config.defaultValidDays <= 0) {
                 config.defaultValidDays = 90;
@@ -155,6 +182,31 @@ public final class PgDbaLocalStore {
             log.error("Can't read PG DBA config " + file, e);
             return new IssuerConfig();
         }
+    }
+
+    /**
+     * Trims, drops blank entries, de-duplicates and falls back to {@link #DEFAULT_ORG_PREFIXES} when the list is empty.
+     */
+    @NotNull
+    public static List<String> sanitizeOrgPrefixes(@Nullable List<String> values) {
+        List<String> result = new ArrayList<>();
+        if (values != null) {
+            for (String value : values) {
+                if (value == null) {
+                    continue;
+                }
+                for (String part : value.split(",")) {
+                    String trimmed = part.trim();
+                    if (!trimmed.isEmpty() && !result.contains(trimmed)) {
+                        result.add(trimmed);
+                    }
+                }
+            }
+        }
+        if (result.isEmpty()) {
+            result.addAll(DEFAULT_ORG_PREFIXES);
+        }
+        return result;
     }
 
     public static void saveConfig(@NotNull IssuerConfig config) throws IOException {

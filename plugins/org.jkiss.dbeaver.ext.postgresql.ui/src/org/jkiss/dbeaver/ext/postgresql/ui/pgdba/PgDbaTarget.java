@@ -29,6 +29,7 @@ import org.jkiss.dbeaver.model.DBPContextProvider;
 import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 import org.jkiss.dbeaver.model.app.DBPDataSourceRegistry;
 import org.jkiss.dbeaver.model.app.DBPProject;
+import org.jkiss.dbeaver.model.app.DBPWorkspace;
 import org.jkiss.dbeaver.model.exec.DBCExecutionContext;
 import org.jkiss.dbeaver.model.exec.DBCExecutionContextDefaults;
 import org.jkiss.dbeaver.model.struct.DBSObject;
@@ -36,7 +37,6 @@ import org.jkiss.dbeaver.runtime.DBWorkbench;
 import org.jkiss.dbeaver.ui.navigator.NavigatorUtils;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -143,44 +143,74 @@ public final class PgDbaTarget {
                 }
             }
         }
-        for (PostgreDataSource dataSource : listPostgresDataSources()) {
-            if (dataSource.getContainer().isConnected()) {
+        for (DBPDataSourceContainer container : listPostgresDataSourceContainers()) {
+            if (container.isConnected() && container.getDataSource() instanceof PostgreDataSource dataSource) {
                 try {
                     return new PgDbaTarget(dataSource, dataSource.getDefaultInstance(), null);
                 } catch (RuntimeException e) {
-                    log.debug("Can't resolve default instance of " + dataSource.getName(), e);
+                    log.debug("Can't resolve default instance of " + container.getName(), e);
                 }
             }
         }
         return null;
     }
 
+    /**
+     * Lists all PostgreSQL data source containers of the workspace, including disconnected ones (so the dashboard
+     * connection combo can list and connect them). Uses the project registry instead of a container's
+     * {@code getDataSource()} instance, which is null while disconnected.
+     */
     @NotNull
-    public static List<PostgreDataSource> listPostgresDataSources() {
-        List<PostgreDataSource> result = new ArrayList<>();
+    public static List<DBPDataSourceContainer> listPostgresDataSourceContainers() {
+        List<DBPDataSourceContainer> result = new ArrayList<>();
         try {
-            DBPProject project = DBWorkbench.getPlatform().getWorkspace().getActiveProject();
-            if (project == null) {
+            DBPWorkspace workspace = DBWorkbench.getPlatform().getWorkspace();
+            if (workspace == null) {
                 return result;
             }
-            DBPDataSourceRegistry registry = project.getDataSourceRegistry();
-            if (registry == null) {
-                return result;
+            List<DBPProject> projects = new ArrayList<>();
+            DBPProject activeProject = workspace.getActiveProject();
+            if (activeProject != null) {
+                projects.add(activeProject);
             }
-            List<? extends DBPDataSourceContainer> containers = registry.getDataSources();
-            if (containers == null) {
-                return result;
+            List<? extends DBPProject> visibleProjects = workspace.getVisibleProjects();
+            if (visibleProjects != null) {
+                for (DBPProject project : visibleProjects) {
+                    if (project != null && !projects.contains(project)) {
+                        projects.add(project);
+                    }
+                }
             }
-            for (DBPDataSourceContainer container : containers) {
-                if (container.getDriver() != null
-                    && POSTGRES_PROVIDER_ID.equals(container.getDriver().getProviderId())
-                    && container.getDataSource() instanceof PostgreDataSource postgreDataSource) {
-                    result.add(postgreDataSource);
+            for (DBPProject project : projects) {
+                DBPDataSourceRegistry registry = project.getDataSourceRegistry();
+                if (registry == null) {
+                    continue;
+                }
+                List<? extends DBPDataSourceContainer> containers = registry.getDataSources();
+                if (containers == null) {
+                    continue;
+                }
+                for (DBPDataSourceContainer container : containers) {
+                    if (container.getDriver() != null
+                        && POSTGRES_PROVIDER_ID.equals(container.getDriver().getProviderId())
+                        && !result.contains(container)) {
+                        result.add(container);
+                    }
                 }
             }
         } catch (RuntimeException e) {
             log.debug("Can't list PostgreSQL data sources", e);
-            return Collections.emptyList();
+        }
+        return result;
+    }
+
+    @NotNull
+    public static List<PostgreDataSource> listPostgresDataSources() {
+        List<PostgreDataSource> result = new ArrayList<>();
+        for (DBPDataSourceContainer container : listPostgresDataSourceContainers()) {
+            if (container.isConnected() && container.getDataSource() instanceof PostgreDataSource dataSource) {
+                result.add(dataSource);
+            }
         }
         return result;
     }

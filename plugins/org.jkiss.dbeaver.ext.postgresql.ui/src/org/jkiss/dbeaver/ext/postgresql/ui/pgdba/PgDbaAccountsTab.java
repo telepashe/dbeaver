@@ -39,15 +39,22 @@ import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 import org.jkiss.dbeaver.ui.UIUtils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Tab 1 — 계정 발급 · 관리 · 회수 (VALID UNTIL, 권한 셋, GRANT 역추적, 영향도 확인 후 회수).
  */
 public class PgDbaAccountsTab extends PgDbaAbstractTab {
+
+    private static final Pattern TEMPLATE_TOKEN = Pattern.compile("\\{([a-zA-Z_][a-zA-Z0-9_]*)\\}");
 
     private static final class GroupRole {
         final String name;
@@ -79,6 +86,7 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
     private Text passwordText;
     private Spinner validDaysSpinner;
     private Label roleIdPreview;
+    private Text roleSetFilterText;
     private Table roleSetTable;
     private Text sqlPreviewText;
     private Button openEditorButton;
@@ -98,6 +106,8 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
     private Button reloadButton;
 
     private final List<GroupRole> groupRoles = new ArrayList<>();
+    /** Checked role names kept outside the (filterable) table items so filtering never loses their state. */
+    private final Set<String> checkedRoleNames = new LinkedHashSet<>();
     private volatile List<GroupRole> loadedRoles = new ArrayList<>();
     private volatile List<AccountRow> loadedAccounts = new ArrayList<>();
     private volatile boolean includeReserved;
@@ -156,6 +166,7 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         teamText.setLayoutData(teamData);
         teamText.addListener(SWT.Modify, e -> updateSqlPreview());
 
+        // 2줄: 이름 · [입력] | 이메일 · [입력] — 접두어·사번·도메인 규칙으로 자동 조합 (버튼 없음)
         new Label(group, SWT.NONE).setText("이름");
         nameText = new Text(group, SWT.SINGLE | SWT.BORDER);
         GridData nameData = new GridData(SWT.FILL, SWT.CENTER, true, false);
@@ -167,32 +178,28 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         emailText = new Text(group, SWT.SINGLE | SWT.BORDER);
         GridData emailData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         emailData.horizontalSpan = 3;
+        emailData.widthHint = 200;
         emailText.setLayoutData(emailData);
-        emailText.setToolTipText("접두어 + 사번 + 도메인으로 자동 조합됩니다. 직접 수정하면 자동 조합이 멈춥니다.");
+        emailText.setToolTipText("로컬 설정의 이메일 패턴(접두어·사번·도메인)으로 자동 조합됩니다. 직접 수정한 이메일은 그대로 유지됩니다.");
         emailText.addListener(SWT.Modify, e -> {
             if (!updatingEmail && emailText.getText().trim().length() > 0) {
                 emailEdited = true;
             }
             updateSqlPreview();
         });
-        Button emailResetButton = new Button(group, SWT.PUSH);
-        emailResetButton.setText("이메일 자동 조합");
-        emailResetButton.addListener(SWT.Selection, e -> {
-            emailEdited = false;
-            updateAutoEmail();
-            updateSqlPreview();
-        });
 
+        // 3줄: 초기 비밀번호 · [입력] · [로컬 설정 불러오기] | 유효기간 (일) · [90]
         new Label(group, SWT.NONE).setText("초기 비밀번호");
         passwordText = new Text(group, SWT.SINGLE | SWT.BORDER);
         GridData pwData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         pwData.horizontalSpan = 2;
+        pwData.widthHint = 150;
         passwordText.setLayoutData(pwData);
         passwordText.setToolTipText("로컬 설정(account-issuer-config.json)의 기본 초기 비밀번호를 불러오거나 직접 입력합니다.");
         passwordText.addListener(SWT.Modify, e -> updateSqlPreview());
 
         Button loadPwButton = new Button(group, SWT.PUSH);
-        loadPwButton.setText("로컬 설정값 불러오기");
+        loadPwButton.setText("로컬 설정 불러오기");
         loadPwButton.setToolTipText("로컬 설정(계정 양식·안내문 설정)의 기본 초기 비밀번호를 이 칸에 채웁니다.");
         loadPwButton.addListener(SWT.Selection, e -> {
             if (config != null && config.defaultPassword != null) {
@@ -202,25 +209,41 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
             }
         });
 
-        new Label(group, SWT.NONE).setText("VALID UNTIL (일)");
+        new Label(group, SWT.NONE).setText("유효기간 (일)");
         validDaysSpinner = new Spinner(group, SWT.BORDER);
+        validDaysSpinner.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false));
         validDaysSpinner.setMinimum(1);
         validDaysSpinner.setMaximum(3650);
         validDaysSpinner.setSelection(90);
+        validDaysSpinner.setToolTipText("VALID UNTIL — 지금부터 N일 뒤 만료됩니다 (ALTER ROLE ... VALID UNTIL now() + interval 'N days').");
         validDaysSpinner.addListener(SWT.Modify, e -> updateSqlPreview());
         validDaysSpinner.addListener(SWT.Selection, e -> updateSqlPreview());
 
+        // 4줄: 요약 라벨 한 줄 (6컬럼 전체 사용)
         roleIdPreview = new Label(group, SWT.NONE);
         GridData previewData = new GridData(SWT.FILL, SWT.CENTER, true, false);
-        previewData.horizontalSpan = 4;
+        previewData.horizontalSpan = 6;
         roleIdPreview.setLayoutData(previewData);
         roleIdPreview.setText("계정 아이디: -");
 
-        Label roleSetLabel = new Label(group, SWT.NONE);
+        Composite roleSetHeader = new Composite(group, SWT.NONE);
+        roleSetHeader.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 6, 1));
+        GridLayout roleHeaderLayout = new GridLayout(2, false);
+        roleHeaderLayout.marginWidth = 0;
+        roleHeaderLayout.marginHeight = 0;
+        roleSetHeader.setLayout(roleHeaderLayout);
+
+        Label roleSetLabel = new Label(roleSetHeader, SWT.NONE);
         roleSetLabel.setText("DB 내 권한 셋 (NOLOGIN 그룹 롤 — 체크한 롤을 GRANT)");
-        GridData roleLabelData = new GridData(SWT.FILL, SWT.CENTER, true, false);
-        roleLabelData.horizontalSpan = 6;
-        roleSetLabel.setLayoutData(roleLabelData);
+        roleSetLabel.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+
+        roleSetFilterText = new Text(roleSetHeader, SWT.SEARCH | SWT.ICON_SEARCH | SWT.ICON_CANCEL);
+        GridData roleFilterData = new GridData(SWT.RIGHT, SWT.CENTER, false, false);
+        roleFilterData.widthHint = 220;
+        roleSetFilterText.setLayoutData(roleFilterData);
+        roleSetFilterText.setMessage("권한 롤 검색...");
+        roleSetFilterText.setToolTipText("권한 롤 이름·설명으로 실시간 필터링합니다. 체크한 권한 롤은 검색어를 바꿔도 유지되어 SQL에 그대로 반영됩니다.");
+        roleSetFilterText.addListener(SWT.Modify, e -> populateRoleTable());
 
         roleSetTable = new Table(group, SWT.CHECK | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
         GridData roleTableData = new GridData(GridData.FILL_HORIZONTAL);
@@ -233,7 +256,12 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         TableColumn roleCommentCol = UIUtils.createTableColumn(roleSetTable, SWT.LEFT, "설명");
         roleCommentCol.setWidth(460);
         roleSetTable.addListener(SWT.Selection, e -> {
-            if (e.detail == SWT.CHECK) {
+            if (e.detail == SWT.CHECK && e.item instanceof TableItem item && item.getData() instanceof String role) {
+                if (item.getChecked()) {
+                    checkedRoleNames.add(role);
+                } else {
+                    checkedRoleNames.remove(role);
+                }
                 updateSqlPreview();
             }
         });
@@ -274,7 +302,7 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
 
         Button configButton = new Button(buttons, SWT.PUSH);
         configButton.setText("계정 양식·안내문 설정...");
-        configButton.setToolTipText("계정 전용 설정 — 소속 접두어(rf, win), 계정 아이디/이메일 패턴, 기본 팀·만료일·초기 비밀번호, 발급 안내문 템플릿 (로컬 JSON).");
+        configButton.setToolTipText("계정 전용 설정 — 소속 접두어(rf, win), 계정 아이디/이메일 패턴, 기본 팀·만료일·초기 비밀번호, Comment 양식, 계정 발급 SQL 템플릿, 발급 안내문 템플릿 (로컬 JSON).");
         configButton.addListener(SWT.Selection, e -> openConfigDialog());
     }
 
@@ -366,12 +394,21 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         if (cfg == null) {
             return;
         }
-        String[] prefixes = cfg.orgPrefixes.toArray(new String[0]);
-        orgCombo.setItems(prefixes);
-        if (overwriteFields) {
-            if (orgCombo.getText().isEmpty() && prefixes.length > 0) {
-                orgCombo.setText(prefixes[0]);
+        List<String> prefixList = PgDbaLocalStore.sanitizeOrgPrefixes(cfg.orgPrefixes);
+        String[] prefixes = prefixList.toArray(new String[0]);
+        String currentPrefix = orgCombo.getText() == null ? "" : orgCombo.getText().trim();
+        if (!Arrays.equals(orgCombo.getItems(), prefixes)) {
+            orgCombo.setItems(prefixes);
+            // Combo.setItems clears the editable text on Windows — restore it so reloads don't leave the combo blank.
+            if (!currentPrefix.isEmpty()) {
+                orgCombo.setText(currentPrefix);
             }
+        }
+        if ((overwriteFields || orgCombo.getText().trim().isEmpty()) && prefixes.length > 0) {
+            orgCombo.setText(prefixes[0]);
+            orgCombo.select(0);
+        }
+        if (overwriteFields) {
             if (teamText.getText().isEmpty() && cfg.defaultTeam != null) {
                 teamText.setText(cfg.defaultTeam);
             }
@@ -434,46 +471,99 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
     @NotNull
     private List<String> checkedRoles() {
         List<String> result = new ArrayList<>();
-        if (roleSetTable == null || roleSetTable.isDisposed()) {
-            return result;
+        for (GroupRole role : groupRoles) {
+            if (checkedRoleNames.contains(role.name)) {
+                result.add(role.name);
+            }
         }
-        for (TableItem item : roleSetTable.getItems()) {
-            if (item.getChecked() && item.getData() instanceof String role) {
-                result.add(role);
+        for (String name : checkedRoleNames) {
+            if (!result.contains(name)) {
+                result.add(name);
             }
         }
         return result;
     }
 
     @NotNull
+    private String fieldText(@Nullable Text field) {
+        return field == null ? "" : field.getText().trim();
+    }
+
+    @NotNull
+    private String renderComment() {
+        PgDbaLocalStore.IssuerConfig cfg = config;
+        String template = cfg == null || cfg.commentTemplate == null || cfg.commentTemplate.isBlank()
+            ? PgDbaLocalStore.DEFAULT_COMMENT_TEMPLATE : cfg.commentTemplate;
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("prefix", prefix());
+        values.put("id", employeeId());
+        values.put("team", fieldText(teamText));
+        values.put("name", fieldText(nameText));
+        values.put("email", fieldText(emailText));
+        String rendered = applyTemplate(template, values);
+        // 빈 {team} 등으로 생긴 중복 공백과 앞뒤 공백을 정리한다.
+        return rendered.replaceAll("\\s+", " ").trim();
+    }
+
+    @NotNull
+    private String buildGrantBlock(@NotNull String roleIdent) {
+        StringBuilder block = new StringBuilder();
+        for (String granted : checkedRoles()) {
+            if (block.length() > 0) {
+                block.append('\n');
+            }
+            block.append("GRANT ").append(PgDbaSql.quoteIdent(granted)).append(" TO ").append(roleIdent).append(';');
+        }
+        if (block.length() == 0) {
+            block.append("-- (권한 롤을 체크하면 GRANT 문이 여기에 추가됩니다)");
+        }
+        return block.toString();
+    }
+
+    @NotNull
+    private static String applyTemplate(@NotNull String template, @NotNull Map<String, String> values) {
+        Matcher matcher = TEMPLATE_TOKEN.matcher(template);
+        StringBuilder result = new StringBuilder();
+        while (matcher.find()) {
+            String replacement = values.get(matcher.group(1));
+            matcher.appendReplacement(result,
+                Matcher.quoteReplacement(replacement == null ? matcher.group(0) : replacement));
+        }
+        matcher.appendTail(result);
+        return result.toString();
+    }
+
+    @NotNull
     private String buildCreateSql() {
         String role = roleName();
+        String roleDisplay = role.isEmpty() ? "<아이디>" : role;
+        String roleIdent = PgDbaSql.quoteIdent(roleDisplay);
+        String roleLiteral = PgDbaSql.quoteLiteral(roleDisplay);
         String pw = passwordText == null ? "" : passwordText.getText();
-        String team = teamText == null ? "" : teamText.getText().trim();
-        String name = nameText == null ? "" : nameText.getText().trim();
-        String email = emailText == null ? "" : emailText.getText().trim();
+        String passwordLiteral = PgDbaSql.quoteLiteral(pw.isEmpty() ? "<초기 비밀번호>" : pw);
         int days = validDaysSpinner == null ? 90 : validDaysSpinner.getSelection();
-        String comment = "소속: " + prefix() + " · 팀: " + team + " · 이름: " + name + " · 이메일: " + email;
+        String commentLiteral = PgDbaSql.quoteLiteral(renderComment());
 
-        StringBuilder sql = new StringBuilder();
-        sql.append("-- 계정 발급 SQL (대상 DB: ")
-            .append(editor.getServerInfo() == null ? "?" : editor.getServerInfo().databaseName)
-            .append(") — 자동으로 실행되지 않았습니다. 내용을 확인한 뒤 SQL 에디터에서 직접 실행하세요.\n");
-        sql.append("CREATE ROLE ").append(PgDbaSql.quoteIdent(role.isEmpty() ? "<아이디>" : role))
-            .append(" WITH LOGIN PASSWORD ").append(PgDbaSql.quoteLiteral(pw.isEmpty() ? "<초기 비밀번호>" : pw)).append(";\n");
-        sql.append("COMMENT ON ROLE ").append(PgDbaSql.quoteIdent(role.isEmpty() ? "<아이디>" : role))
-            .append(" IS ").append(PgDbaSql.quoteLiteral(comment)).append(";\n");
-        sql.append("DO $$\nBEGIN\n    EXECUTE format('ALTER ROLE %I VALID UNTIL %L', ")
-            .append(PgDbaSql.quoteLiteral(role.isEmpty() ? "<아이디>" : role))
-            .append(", now() + interval '").append(days).append(" days');\nEND\n$$;\n");
-        for (String granted : checkedRoles()) {
-            sql.append("GRANT ").append(PgDbaSql.quoteIdent(granted)).append(" TO ")
-                .append(PgDbaSql.quoteIdent(role.isEmpty() ? "<아이디>" : role)).append(";\n");
+        PgDbaServerInfo serverInfo = editor.getServerInfo();
+        String dbName = serverInfo == null || serverInfo.databaseName == null ? "?" : serverInfo.databaseName;
+        PgDbaLocalStore.IssuerConfig cfg = config;
+        String template = cfg == null || cfg.sqlTemplate == null || cfg.sqlTemplate.isBlank()
+            ? PgDbaLocalStore.DEFAULT_SQL_TEMPLATE : cfg.sqlTemplate;
+
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("db", dbName);
+        values.put("role", roleIdent);
+        values.put("roleLiteral", roleLiteral);
+        values.put("password", passwordLiteral);
+        values.put("comment", commentLiteral);
+        values.put("validDays", String.valueOf(days));
+        values.put("grantBlock", buildGrantBlock(roleIdent));
+
+        String sql = applyTemplate(template, values);
+        if (!sql.endsWith("\n")) {
+            sql = sql + "\n";
         }
-        if (checkedRoles().isEmpty()) {
-            sql.append("-- (권한 롤을 체크하면 GRANT 문이 여기에 추가됩니다)\n");
-        }
-        return sql.toString();
+        return sql;
     }
 
     private void updateSqlPreview() {
@@ -482,8 +572,9 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         }
         String role = roleName();
         int days = validDaysSpinner == null ? 90 : validDaysSpinner.getSelection();
-        roleIdPreview.setText("계정 아이디: " + (role.isEmpty() ? "-" : role) + "   ·   이메일: "
-            + (emailText == null ? "" : emailText.getText().trim()) + "   ·   유효기간: " + days + "일");
+        roleIdPreview.setText("계정 아이디: " + (role.isEmpty() ? "-" : role)
+            + " · 이메일: " + (emailText == null ? "" : emailText.getText().trim())
+            + " · 유효기간: " + days + "일");
         sqlPreviewText.setText(buildCreateSql());
         boolean ready = !role.isEmpty() && !employeeId().isEmpty();
         boolean passwordReady = passwordText != null && !passwordText.getText().isEmpty();
@@ -537,7 +628,7 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
             return;
         }
         if (passwordText.getText().isEmpty()) {
-            MessageDialog.openWarning(root.getShell(), "계정 발급 SQL", "초기 비밀번호를 입력하거나 [로컬 설정값 불러오기]로 불러와 주세요.");
+            MessageDialog.openWarning(root.getShell(), "계정 발급 SQL", "초기 비밀번호를 입력하거나 [로컬 설정 불러오기]로 불러와 주세요.");
             return;
         }
         PgDbaTarget target = requireTarget();
@@ -817,6 +908,12 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
             groupRoles.clear();
             groupRoles.addAll(loadedRoles);
         }
+        // Drop checked names of roles that no longer exist, but never touch the rest (filtering works on the set).
+        Set<String> availableRoleNames = new LinkedHashSet<>();
+        for (GroupRole role : groupRoles) {
+            availableRoleNames.add(role.name);
+        }
+        checkedRoleNames.retainAll(availableRoleNames);
         if (!formInitialized) {
             applyConfigToForm(true);
             formInitialized = true;
@@ -833,15 +930,21 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         if (roleSetTable == null || roleSetTable.isDisposed()) {
             return;
         }
-        Set<String> checked = new LinkedHashSet<>(checkedRoles());
         roleSetTable.removeAll();
-        String prefix = prefix();
+        String filter = roleSetFilterText == null || roleSetFilterText.isDisposed()
+            ? "" : roleSetFilterText.getText().trim().toLowerCase(Locale.ROOT);
         for (GroupRole role : groupRoles) {
+            if (!filter.isEmpty()) {
+                String haystack = (role.name + " " + (role.comment == null ? "" : role.comment)).toLowerCase(Locale.ROOT);
+                if (!haystack.contains(filter)) {
+                    continue;
+                }
+            }
             TableItem item = new TableItem(roleSetTable, SWT.NONE);
             item.setText(0, role.name);
             item.setText(1, role.comment);
             item.setData(role.name);
-            item.setChecked(checked.contains(role.name));
+            item.setChecked(checkedRoleNames.contains(role.name));
         }
         updateSqlPreview();
     }
