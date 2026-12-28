@@ -24,6 +24,26 @@ jobs:
         with:
           project-deps: ./dbeaver/project.deps
 
+      - name: Compute build version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_VERSION=$(grep -oE 'version="[0-9]+\.[0-9]+\.[0-9]+' dbeaver/product/community/DBeaver.product | head -n1 | cut -d'"' -f2)
+          if [ -z "$BASE_VERSION" ]; then
+            echo "Failed to read base version from DBeaver.product" >&2
+            exit 1
+          fi
+          BUILD_DATE=$(TZ=Asia/Seoul date +%Y%m%d)
+          SHORT_SHA=$(echo "$GITHUB_SHA" | cut -c1-7)
+          RUN_NUMBER=${{ github.run_number }}
+          VERSION_TAG="${BASE_VERSION}-${BUILD_DATE}-r${RUN_NUMBER}-${SHORT_SHA}"
+          VI_VERSION="${BASE_VERSION}.${RUN_NUMBER}"
+          echo "base_version=${BASE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_tag=${VERSION_TAG}" >> "$GITHUB_OUTPUT"
+          echo "vi_version=${VI_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Version tag: ${VERSION_TAG} (VI version: ${VI_VERSION})"
+
       - name: Build Windows product
         working-directory: dbeaver/product/aggregate
         run: >-
@@ -48,10 +68,42 @@ jobs:
           printf -- '-vm\r\njre/bin\r\n' | cat - "$PRODUCT_DIR/dbeaver.ini" > "$PRODUCT_DIR/dbeaver.ini.tmp"
           mv "$PRODUCT_DIR/dbeaver.ini.tmp" "$PRODUCT_DIR/dbeaver.ini"
 
-      - name: Upload Windows product artifact
+      - name: Build Windows installer (NSIS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y nsis
+          PRODUCT_DIR="$GITHUB_WORKSPACE/dbeaver/product/community/target/products/org.jkiss.dbeaver.core.product/win32/win32/x86_64/dbeaver"
+          NSI="$GITHUB_WORKSPACE/dbeaver/product/community/installer/pg-lite-installer.nsi"
+          OUT_FILE="$GITHUB_WORKSPACE/dbeaver-ce-pg-lite-${{ steps.meta.outputs.version_tag }}-win32-x86_64-setup.exe"
+          makensis -V2 \
+            -DPRODUCT_DIR="$PRODUCT_DIR" \
+            -DOUT_FILE="$OUT_FILE" \
+            -DAPP_VERSION="${{ steps.meta.outputs.version_tag }}" \
+            -DVI_VERSION="${{ steps.meta.outputs.vi_version }}" \
+            "$NSI"
+          ls -lh "$OUT_FILE"
+          {
+            echo "### DBeaver PG Lite Windows build"
+            echo "- Version: \`${{ steps.meta.outputs.version_tag }}\`"
+            echo "- PE version (VI_VERSION): \`${{ steps.meta.outputs.vi_version }}\`"
+            echo "- Portable artifact: \`dbeaver-ce-pg-lite-${{ steps.meta.outputs.version_tag }}-win32-x86_64\`"
+            echo "- Installer: \`dbeaver-ce-pg-lite-${{ steps.meta.outputs.version_tag }}-win32-x86_64-setup.exe\` ($(du -h "$OUT_FILE" | cut -f1))"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Windows product artifact (portable)
         uses: actions/upload-artifact@v4
         with:
-          name: dbeaver-ce-pg-lite-win32-x86_64
+          name: dbeaver-ce-pg-lite-${{ steps.meta.outputs.version_tag }}-win32-x86_64
           path: dbeaver/product/community/target/products/org.jkiss.dbeaver.core.product/win32/win32/x86_64/dbeaver
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbeaver-ce-pg-lite-${{ steps.meta.outputs.version_tag }}-win32-x86_64-installer
+          path: dbeaver-ce-pg-lite-${{ steps.meta.outputs.version_tag }}-win32-x86_64-setup.exe
           if-no-files-found: error
           retention-days: 14
