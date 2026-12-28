@@ -31,6 +31,7 @@ import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreDatabase;
+import org.jkiss.dbeaver.ext.postgresql.model.PostgreForceRefreshSupport;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreProcedure;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreSchema;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreTableBase;
@@ -157,33 +158,15 @@ public class PostgreForceRefreshHandler extends AbstractHandler {
 
     /**
      * Invalidates all cached metadata related to the target object and reloads it.
+     * <p>
+     * Delegates to {@link PostgreForceRefreshSupport} so that the explicit force-refresh command and the regular
+     * Refresh (F5) of PostgreSQL object editors share exactly the same cache-invalidation logic.
      *
      * @return true if the navigator node refresh was performed (it also triggers the navigator update event
      * which refreshes open editors of the same object)
      */
     private static boolean forceRefresh(@NotNull DBRProgressMonitor monitor, @NotNull DBSObject target) throws DBException {
-        // 1. Force-invalidate object metadata caches and related schema caches
-        if (target instanceof PostgreSchema schema) {
-            schema.invalidateAllCaches();
-        } else if (target instanceof PostgreTableBase table) {
-            table.invalidateRelatedCaches();
-            table.getSchema().invalidatePrivilegeCache();
-        } else if (target instanceof PostgreProcedure procedure) {
-            procedure.invalidateCachedMetadata();
-            procedure.getSchema().invalidatePrivilegeCache();
-        }
-
-        // 2. Re-read metadata and refresh the navigator node
-        DBNModel navigatorModel = DBWorkbench.getPlatform().getNavigatorModel();
-        DBNDatabaseNode node = navigatorModel == null ? null : navigatorModel.findNode(target);
-        if (node != null && !node.isDisposed() && !node.isLocked()) {
-            node.refreshNode(monitor, DBNEvent.FORCE_REFRESH);
-            return true;
-        }
-        if (target instanceof DBPRefreshableObject refreshable) {
-            refreshable.refreshObject(monitor);
-        }
-        return false;
+        return PostgreForceRefreshSupport.forceRefresh(monitor, target);
     }
 
     /**

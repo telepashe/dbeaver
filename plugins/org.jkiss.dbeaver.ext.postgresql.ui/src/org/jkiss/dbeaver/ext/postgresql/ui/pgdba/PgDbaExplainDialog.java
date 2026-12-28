@@ -63,8 +63,9 @@ public class PgDbaExplainDialog extends BaseDialog {
     private final PgDbaTarget target;
 
     private Text sqlText;
-    private Button planOnlyCheck;
+    private Button analyzeCheck;
     private Combo timeoutCombo;
+    private Label analyzeWarningLabel;
     private Button runButton;
     private Button exportButton;
     private Text summaryText;
@@ -77,14 +78,14 @@ public class PgDbaExplainDialog extends BaseDialog {
     private PgDbaExplainPlan plan;
 
     public PgDbaExplainDialog(@Nullable Shell parentShell, @NotNull PgDbaTarget target, @NotNull String sql) {
-        super(parentShell, "EXPLAIN (ANALYZE, BUFFERS) 병목 분석기 — " + target.database.getName(), null);
+        super(parentShell, "EXPLAIN 병목 분석기 — " + target.database.getName(), null);
         this.target = target;
     }
 
     @Override
     protected Point getInitialSize() {
         Point size = super.getInitialSize();
-        return new Point(Math.max(size.x, 1040), Math.max(size.y, 760));
+        return new Point(Math.max(size.x, 1040), Math.max(size.y, 820));
     }
 
     @Override
@@ -107,11 +108,12 @@ public class PgDbaExplainDialog extends BaseDialog {
         Composite area = super.createDialogArea(parent);
         GridData areaData = new GridData(GridData.FILL_BOTH);
         areaData.widthHint = 960;
-        areaData.heightHint = 680;
+        areaData.heightHint = 740;
         area.setLayoutData(areaData);
 
         new Label(area, SWT.WRAP).setText("대상: " + target.dataSource.getContainer().getName() + " / " + target.database.getName()
-            + " — 쿼리 텍스트를 넣고 'EXPLAIN 실행·분석'을 누르세요. 이미 뽑아 둔 EXPLAIN JSON을 붙여넣어도 분석합니다.");
+            + " — 쿼리 텍스트를 넣고 '① EXPLAIN 실행·분석'을 누르세요. 기본은 부하 없는 일반 EXPLAIN(실제 실행 안 함)입니다. "
+            + "이미 뽑아 둔 EXPLAIN JSON을 붙여넣어도 분석합니다.");
 
         sqlText = new Text(area, SWT.MULTI | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
         GridData sqlData = new GridData(GridData.FILL_HORIZONTAL);
@@ -121,22 +123,27 @@ public class PgDbaExplainDialog extends BaseDialog {
 
         Composite options = new Composite(area, SWT.NONE);
         options.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout optionsLayout = new GridLayout(7, false);
+        GridLayout optionsLayout = new GridLayout(5, false);
         optionsLayout.marginWidth = 0;
         optionsLayout.marginHeight = 0;
         options.setLayout(optionsLayout);
 
-        planOnlyCheck = new Button(options, SWT.CHECK);
-        planOnlyCheck.setText("ANALYZE 없이 계획만 (실제 실행 안 함 — EXPLAIN, BUFFERS, FORMAT JSON)");
-        planOnlyCheck.setToolTipText("체크하면 쿼리를 실행하지 않고 추정 계획만 봅니다. 해제하면 EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)으로 실제 실행합니다(DML이면 데이터가 변경될 수 있음).");
+        analyzeCheck = new Button(options, SWT.CHECK);
+        analyzeCheck.setText("ANALYZE — 실제로 쿼리를 끝까지 실행해 actual 행·시간 수집");
+        analyzeCheck.setToolTipText("기본은 꺼져 있습니다(EXPLAIN, BUFFERS, FORMAT JSON — 쿼리를 실행하지 않고 추정 계획만 조회). "
+            + "체크하면 EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)으로 실제 실행하며, 대용량 조회·DML이면 운영 DB에 부하와 락이 발생합니다.");
+        analyzeCheck.addListener(SWT.Selection, e -> updateAnalyzeWarning());
 
         new Label(options, SWT.NONE).setText("제한 시간");
         timeoutCombo = new Combo(options, SWT.READ_ONLY | SWT.DROP_DOWN);
         timeoutCombo.setItems(TIMEOUT_LABELS);
         timeoutCombo.select(2);
+        timeoutCombo.setToolTipText("이 EXPLAIN 전용 세션에 statement_timeout(ms)으로 적용합니다. 시간이 초과하면 서버가 쿼리를 취소(57014)합니다.");
+        timeoutCombo.addListener(SWT.Selection, e -> updateAnalyzeWarning());
 
         runButton = new Button(options, SWT.PUSH);
         runButton.setText("① EXPLAIN 실행·분석");
+        runButton.setToolTipText("ANALYZE를 체크하지 않으면 쿼리를 실행하지 않는 일반 EXPLAIN만 수행합니다 (부하 없음).");
         runButton.addListener(SWT.Selection, e -> runExplain());
 
         exportButton = new Button(options, SWT.PUSH);
@@ -144,6 +151,12 @@ public class PgDbaExplainDialog extends BaseDialog {
         exportButton.setToolTipText("단일 HTML 파일로 저장 (PEV2 자산을 내려받아 인라인 — 오프라인에서 열람 가능, 외부로 plan이 전송되지 않음)");
         exportButton.addListener(SWT.Selection, e -> exportHtml());
         exportButton.setEnabled(false);
+
+        analyzeWarningLabel = new Label(area, SWT.WRAP);
+        GridData warningData = new GridData(GridData.FILL_HORIZONTAL);
+        warningData.widthHint = 900;
+        analyzeWarningLabel.setLayoutData(warningData);
+        updateAnalyzeWarning();
 
         statusLabel = new Label(area, SWT.WRAP);
         GridData statusData = new GridData(GridData.FILL_HORIZONTAL);
@@ -269,6 +282,29 @@ public class PgDbaExplainDialog extends BaseDialog {
         return TIMEOUTS[Math.max(0, Math.min(TIMEOUTS.length - 1, idx))];
     }
 
+    /**
+     * Shows a prominent red warning when ANALYZE is enabled and the plain (load-free) EXPLAIN info otherwise.
+     */
+    private void updateAnalyzeWarning() {
+        if (analyzeWarningLabel == null || analyzeWarningLabel.isDisposed()) {
+            return;
+        }
+        String timeoutText = PgDbaSafeDdlSupport.formatTimeout(selectedTimeoutMs());
+        if (analyzeCheck != null && analyzeCheck.getSelection()) {
+            analyzeWarningLabel.setForeground(analyzeWarningLabel.getDisplay().getSystemColor(SWT.COLOR_DARK_RED));
+            analyzeWarningLabel.setText("⚠ 주의: ANALYZE는 실제 SQL을 끝까지 실행하므로 대용량 조회·DML 시 운영 DB에 부하와 락이 발생합니다. "
+                + "(UPDATE/INSERT/DELETE는 데이터가 실제로 바뀝니다 — 트랜잭션 안에서 실행 후 ROLLBACK 하거나 EXPLAIN만 사용하세요.) "
+                + "이 창의 EXPLAIN 세션에만 statement_timeout " + timeoutText + "을 적용하며, 초과하면 57014 오류로 자동 취소됩니다. "
+                + "대상 테이블 SELECT 권한이 필요합니다.");
+        } else {
+            analyzeWarningLabel.setForeground(analyzeWarningLabel.getDisplay().getSystemColor(SWT.COLOR_DARK_GRAY));
+            analyzeWarningLabel.setText("현재 모드: 일반 EXPLAIN (ANALYZE 없음) — SQL을 실행하지 않고 추정 실행계획만 조회합니다. 부하·락·데이터 변경 없음. "
+                + "statement_timeout " + timeoutText + " 적용 · 대상 테이블 SELECT 권한이 필요합니다. "
+                + "실제 실행 통계(actual rows/time)가 필요할 때만 ANALYZE를 체크하세요.");
+        }
+        analyzeWarningLabel.getParent().layout(true, true);
+    }
+
     private void runExplain() {
         String text = sqlText.getText().trim();
         if (text.isEmpty()) {
@@ -295,10 +331,10 @@ public class PgDbaExplainDialog extends BaseDialog {
         while (query.endsWith(";")) {
             query = query.substring(0, query.length() - 1).trim();
         }
-        boolean planOnly = planOnlyCheck.getSelection();
-        String explainSql = "EXPLAIN (" + (planOnly ? "" : "ANALYZE, ") + "BUFFERS, FORMAT JSON) " + query;
+        boolean analyze = analyzeCheck.getSelection();
+        String explainSql = "EXPLAIN (" + (analyze ? "ANALYZE, " : "") + "BUFFERS, FORMAT JSON) " + query;
         int timeoutMs = selectedTimeoutMs();
-        statusLabel.setText("EXPLAIN 실행 중...");
+        statusLabel.setText(analyze ? "EXPLAIN (ANALYZE) 실행 중... (실제 실행 · " + PgDbaSafeDdlSupport.formatTimeout(timeoutMs) + " 상한)" : "EXPLAIN 실행 중... (실제 실행 안 함)");
         runButton.setEnabled(false);
         try {
             PgDbaQueryService.Table table = UIUtils.runWithDialog(monitor ->
@@ -313,7 +349,7 @@ public class PgDbaExplainDialog extends BaseDialog {
                 json = json.substring(1, json.length() - 1).replace("\\\"", "\"");
             }
             applyPlan(PgDbaExplainPlan.parse(json, query));
-            statusLabel.setText("분석 완료 · EXPLAIN (" + (planOnly ? "BUFFERS, FORMAT JSON — 실제 실행 안 함" : "ANALYZE, BUFFERS, FORMAT JSON") + ") · 제한 시간 "
+            statusLabel.setText("분석 완료 · EXPLAIN (" + (analyze ? "ANALYZE, BUFFERS, FORMAT JSON — 실제 실행" : "BUFFERS, FORMAT JSON — 실제 실행 안 함") + ") · 제한 시간 "
                 + PgDbaSafeDdlSupport.formatTimeout(timeoutMs));
         } catch (DBException e) {
             log.error("EXPLAIN failed", e);

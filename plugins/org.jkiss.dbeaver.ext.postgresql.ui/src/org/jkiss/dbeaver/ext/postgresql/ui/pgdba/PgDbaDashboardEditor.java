@@ -74,9 +74,15 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
     private final PgDbaAbstractTab[] tabs = new PgDbaAbstractTab[PgDbaConstants.TAB_IDS.length];
 
     private final List<PostgreDataSource> dataSources = new ArrayList<>();
-    private PgDbaTarget target;
+    private volatile PgDbaTarget target;
     private volatile PgDbaServerInfo serverInfo;
-    private PgDbaLocalStore.IssuerConfig config = new PgDbaLocalStore.IssuerConfig();
+    private volatile PgDbaLocalStore.IssuerConfig config = new PgDbaLocalStore.IssuerConfig();
+    /**
+     * Selected index of {@link #modeCombo}, mirrored into a plain field so that background jobs can read the
+     * execution mode without touching SWT widgets ({@code modeCombo.getSelectionIndex()} on a non-UI thread
+     * throws {@code SWTException: Invalid thread access}). Updated only on the UI thread.
+     */
+    private volatile int executionModeIndex = 0;
     private boolean headerLoading;
     private volatile boolean disposed;
     private int refreshGeneration;
@@ -163,8 +169,9 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         modeCombo.addListener(SWT.Selection, e -> onModeChanged());
 
         Button configButton = new Button(row1, SWT.PUSH);
-        configButton.setText("템플릿/기본값 설정");
-        configButton.addListener(SWT.Selection, e -> openConfigDialog());
+        configButton.setText("대시보드 동작 설정...");
+        configButton.setToolTipText("대시보드 전반 설정 — 실행 모드 기본값, 자동 갱신 주기, 조회 타임아웃(ms), 스냅샷 최소 관측 기간/보관 기간. 로컬 JSON에만 저장됩니다.");
+        configButton.addListener(SWT.Selection, e -> openDashboardSettingsDialog());
 
         lastRefreshLabel = new Label(row1, SWT.NONE);
         GridData lastData = new GridData(SWT.FILL, SWT.CENTER, true, false);
@@ -197,7 +204,7 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
 
         saturationLabel = new Label(row2, SWT.NONE);
         saturationLabel.setText("");
-        saturationLabel.setToolTipText("pg_stat_activity 세션 수 / max_connections");
+        saturationLabel.setToolTipText("pg_stat_activity 세션 수 / max_connections (헤더 우측 '새로고침 (F5)' 시점 값)");
 
         new Label(row2, SWT.NONE).setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
 
@@ -237,21 +244,27 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
     }
 
     private void updateModeComboFromConfig() {
+        int index;
         if (PgDbaConstants.MODE_AUTO.equalsIgnoreCase(config.executionMode)) {
-            modeCombo.select(1);
+            index = 1;
         } else if (PgDbaConstants.MODE_PRODUCTION.equalsIgnoreCase(config.executionMode)) {
-            modeCombo.select(2);
+            index = 2;
         } else {
-            modeCombo.select(0);
+            index = 0;
+        }
+        executionModeIndex = index;
+        if (modeCombo != null && !modeCombo.isDisposed()) {
+            modeCombo.select(index);
         }
     }
 
+    /**
+     * Reads the execution mode from the UI-thread-maintained plain field only.
+     * Safe to call from background jobs (never touches SWT widgets).
+     */
     @NotNull
     public String getExecutionMode() {
-        if (modeCombo == null || modeCombo.isDisposed()) {
-            return PgDbaConstants.MODE_MANUAL;
-        }
-        return switch (modeCombo.getSelectionIndex()) {
+        return switch (executionModeIndex) {
             case 1 -> PgDbaConstants.MODE_AUTO;
             case 2 -> PgDbaConstants.MODE_PRODUCTION;
             default -> PgDbaConstants.MODE_MANUAL;
@@ -259,12 +272,21 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
     }
 
     public int getQueryTimeoutMs() {
-        return PgDbaConstants.MODE_PRODUCTION.equals(getExecutionMode())
-            ? PgDbaConstants.SHORT_QUERY_TIMEOUT_MS
-            : PgDbaConstants.DEFAULT_QUERY_TIMEOUT_MS;
+        if (PgDbaConstants.MODE_PRODUCTION.equals(getExecutionMode())) {
+            return PgDbaConstants.SHORT_QUERY_TIMEOUT_MS;
+        }
+        PgDbaLocalStore.IssuerConfig cfg = config;
+        int configured = cfg == null ? 0 : cfg.queryTimeoutMs;
+        return configured > 0 ? configured : PgDbaConstants.DEFAULT_QUERY_TIMEOUT_MS;
     }
 
     private void onModeChanged() {
+        if (modeCombo != null && !modeCombo.isDisposed()) {
+            int index = modeCombo.getSelectionIndex();
+            if (index >= 0) {
+                executionModeIndex = index;
+            }
+        }
         config.executionMode = getExecutionMode();
         if (PgDbaConstants.MODE_AUTO.equals(config.executionMode)) {
             scheduleAutoRefresh();
@@ -343,8 +365,10 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         }
     }
 
-    private void openConfigDialog() {
-        PgDbaDialogs.AccountConfigDialog dialog = new PgDbaDialogs.AccountConfigDialog(getSite().getShell(), config);
+    private void openDashboardSettingsDialog() {
+        // Always start from the file so settings changed in the account-tab dialog are not overwritten.
+        config = PgDbaLocalStore.loadConfig();
+        PgDbaDialogs.DashboardSettingsDialog dialog = new PgDbaDialogs.DashboardSettingsDialog(getSite().getShell(), config);
         if (dialog.open() == org.eclipse.jface.window.Window.OK && dialog.isSaved()) {
             config = PgDbaLocalStore.loadConfig();
             updateModeComboFromConfig();
@@ -517,23 +541,41 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
             saturationLabel.setText("");
             return;
         }
+        PgDbaTarget currentTarget = target;
+        String connName = currentTarget != null && currentTarget.dataSource != null && currentTarget.dataSource.getContainer() != null
+            ? currentTarget.dataSource.getContainer().getName()
+            : (info.dataSource != null && info.dataSource.getContainer() != null ? info.dataSource.getContainer().getName() : "?");
         StringBuilder badge = new StringBuilder();
-        badge.append(info.getPlatformLabel())
+        badge.append("연결 ").append(connName).append(" / ").append(info.databaseName)
             .append("  ·  ").append(info.getRoleLabel())
-            .append("  ·  ").append(info.databaseName)
-            .append("  ·  ").append(info.userName)
+            .append("  ·  ").append(info.getPlatformLabel())
+            .append("  ·  접속 계정 ").append(info.userName)
             .append("  ·  v").append(PgDbaSql.truncate(info.serverVersion, 40));
         if (info.txReadOnly) {
             badge.append("  ·  read_only");
         }
         badgeLabel.setText(badge.toString());
-        saturationLabel.setText(info.getConnectionSaturationLabel());
-        saturationLabel.setToolTipText("max_connections=" + info.maxConnections
+        badgeLabel.setToolTipText("데이터소스 " + connName + " / DB " + info.databaseName
+            + " (" + info.serverAddr + ") · " + info.getRoleLabel()
+            + " · 접속 계정 " + info.userName
+            + (info.probedAt == null || info.probedAt.isEmpty() ? "" : " · 상태 조회 시각 " + info.probedAt));
+        StringBuilder saturation = new StringBuilder(info.getConnectionSaturationLabel());
+        if (info.waitingCount > 0) {
+            saturation.append(" · lock 대기 ").append(info.waitingCount);
+        }
+        if (info.probedAt != null && !info.probedAt.isEmpty()) {
+            saturation.append(" · ").append(info.probedAt).append(" 갱신");
+        }
+        saturationLabel.setText(saturation.toString());
+        saturationLabel.setToolTipText("연결 " + connName + " / " + info.databaseName + " (" + info.serverAddr + ")\n"
+            + "pg_stat_activity 세션 수 / max_connections\n"
+            + "max_connections=" + info.maxConnections
             + ", reserved=" + info.reservedConnections
             + ", active=" + info.activeCount
             + ", idle=" + info.idleCount
             + ", idle in tx=" + info.idleInTxCount
-            + ", lock 대기=" + info.waitingCount);
+            + ", lock 대기=" + info.waitingCount
+            + (info.probedAt == null || info.probedAt.isEmpty() ? "" : "\n값 갱신 시각: " + info.probedAt));
 
         List<String> warnings = new ArrayList<>();
         if (info.inRecovery) {

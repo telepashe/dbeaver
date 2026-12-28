@@ -38,7 +38,6 @@ import org.jkiss.dbeaver.ui.dialogs.BaseDialog;
 
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.List;
 import java.util.stream.Collectors;
 
 /**
@@ -142,10 +141,178 @@ public final class PgDbaDialogs {
         UIUtils.setClipboardContents(shell == null ? UIUtils.getDisplay() : shell.getDisplay(), TextTransfer.getInstance(), text);
     }
 
+    // ------------------------------------------------------------------
+    // Shared form helpers
+    // ------------------------------------------------------------------
+
+    private static void addSectionLabel(@NotNull Composite parent, @NotNull String text) {
+        Label label = new Label(parent, SWT.NONE);
+        GridData data = new GridData(SWT.FILL, SWT.CENTER, true, false, 4, 1);
+        label.setLayoutData(data);
+        label.setText(text);
+    }
+
+    private static Text addTextField(Composite form, String label, @Nullable String value, int width, int span) {
+        Label l = new Label(form, SWT.NONE);
+        l.setText(label);
+        l.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 1, 1));
+        Text text = new Text(form, SWT.SINGLE | SWT.BORDER);
+        GridData data = new GridData(SWT.FILL, SWT.CENTER, true, false, span == 3 ? 3 : 1, 1);
+        data.widthHint = width * 8;
+        text.setLayoutData(data);
+        text.setText(value == null ? "" : value);
+        if (span == 1) {
+            new Label(form, SWT.NONE);
+            new Label(form, SWT.NONE);
+        }
+        return text;
+    }
+
+    private static Spinner addSpinner(Composite form, String label, int value, int min, int max) {
+        Label l = new Label(form, SWT.NONE);
+        l.setText(label);
+        l.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 1, 1));
+        Spinner spinner = new Spinner(form, SWT.BORDER);
+        spinner.setMinimum(min);
+        spinner.setMaximum(max);
+        spinner.setSelection(Math.max(min, Math.min(max, value)));
+        GridData data = new GridData(SWT.LEFT, SWT.CENTER, false, false, 3, 1);
+        spinner.setLayoutData(data);
+        return spinner;
+    }
+
+    // ------------------------------------------------------------------
+    // Dashboard-wide settings dialog (header button: 대시보드 동작 설정...)
+    // ------------------------------------------------------------------
+
     /**
-     * Editor of account-issuer-config.json (local, per workspace).
+     * Dashboard-wide settings kept in local account-issuer-config.json: default execution mode, auto refresh period,
+     * query timeout and snapshot thresholds. Account issuance template fields live in
+     * {@link AccountTemplateSettingsDialog}.
      */
-    public static class AccountConfigDialog extends BaseDialog {
+    public static class DashboardSettingsDialog extends BaseDialog {
+        private final PgDbaLocalStore.IssuerConfig config;
+        private boolean saved;
+
+        private Spinner queryTimeoutSpinner;
+        private Spinner minObserveSpinner;
+        private Spinner retentionSpinner;
+        private Combo executionModeCombo;
+        private Spinner autoRefreshSpinner;
+        private Button autoCaptureCheck;
+
+        public DashboardSettingsDialog(@Nullable Shell parentShell, @NotNull PgDbaLocalStore.IssuerConfig config) {
+            super(parentShell, "PG DBA 대시보드 동작 설정 (로컬 JSON)", null);
+            this.config = config;
+        }
+
+        public boolean isSaved() {
+            return saved;
+        }
+
+        @Override
+        protected Point getInitialSize() {
+            Point size = super.getInitialSize();
+            return new Point(Math.max(size.x, 760), Math.max(size.y, 520));
+        }
+
+        @Override
+        protected void createButtonsForButtonBar(@NotNull Composite parent) {
+            createButton(parent, IDialogConstants.OK_ID, "저장", true);
+            createButton(parent, IDialogConstants.CANCEL_ID, IDialogConstants.CANCEL_LABEL, false);
+        }
+
+        @Override
+        protected void okPressed() {
+            config.snapshotMinObserveDays = minObserveSpinner.getSelection();
+            config.snapshotRetentionDays = retentionSpinner.getSelection();
+            config.autoCaptureDaily = autoCaptureCheck.getSelection();
+            config.autoRefreshSeconds = autoRefreshSpinner.getSelection();
+            config.queryTimeoutMs = queryTimeoutSpinner.getSelection();
+            String mode = executionModeCombo.getText();
+            config.executionMode = mode.startsWith("자동") ? PgDbaConstants.MODE_AUTO
+                : mode.startsWith("프로덕션") ? PgDbaConstants.MODE_PRODUCTION : PgDbaConstants.MODE_MANUAL;
+            try {
+                PgDbaLocalStore.saveConfig(config);
+                saved = true;
+            } catch (IOException e) {
+                log.error("Can't save PG DBA config", e);
+                MessageDialog.openError(getShell(), "PG DBA 설정", "로컬 설정 파일을 저장하지 못했습니다.\n" + e.getMessage());
+                return;
+            }
+            super.okPressed();
+        }
+
+        @Override
+        @NotNull
+        protected Composite createDialogArea(@NotNull Composite parent) {
+            Composite area = super.createDialogArea(parent);
+            GridData data = new GridData(GridData.FILL_BOTH);
+            data.widthHint = 700;
+            data.heightHint = 420;
+            area.setLayoutData(data);
+
+            Label info = new Label(area, SWT.WRAP);
+            GridData infoData = new GridData(GridData.FILL_HORIZONTAL);
+            infoData.widthHint = 660;
+            info.setLayoutData(infoData);
+            info.setText("저장 위치: " + PgDbaLocalStore.configFile()
+                + "\n대시보드 전반(실행 모드·자동 갱신·조회 타임아웃·스냅샷 임계치) 설정입니다. 계정 발급 양식과 안내문 템플릿은"
+                + " 계정 탭의 [계정 양식·안내문 설정...]에서 따로 바꿉니다. 이 PC의 로컬 파일에만 저장됩니다.");
+
+            Composite form = new Composite(area, SWT.NONE);
+            form.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+            GridLayout layout = new GridLayout(4, false);
+            layout.marginHeight = 0;
+            layout.marginWidth = 0;
+            form.setLayout(layout);
+
+            addSectionLabel(form, "── 실행 · 갱신 ──");
+
+            Label modeLabel = new Label(form, SWT.NONE);
+            modeLabel.setText("실행 모드 기본값");
+            executionModeCombo = new Combo(form, SWT.READ_ONLY | SWT.DROP_DOWN);
+            executionModeCombo.setItems("수동 (버튼으로만 갱신)", "자동 (주기 갱신)", "프로덕션 (수동 · 짧은 timeout)");
+            executionModeCombo.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, false, false, 3, 1));
+            executionModeCombo.setToolTipText("프로덕션 모드에서는 조회 타임아웃이 5초 고정으로 짧아집니다.");
+            if (PgDbaConstants.MODE_AUTO.equals(config.executionMode)) {
+                executionModeCombo.select(1);
+            } else if (PgDbaConstants.MODE_PRODUCTION.equals(config.executionMode)) {
+                executionModeCombo.select(2);
+            } else {
+                executionModeCombo.select(0);
+            }
+
+            autoRefreshSpinner = addSpinner(form, "자동 갱신 주기(초)", config.autoRefreshSeconds <= 0 ? 15 : config.autoRefreshSeconds, 5, 3600);
+            autoRefreshSpinner.setToolTipText("자동 모드에서만 동작합니다. 실행 중인 작업이 있으면 건너뜁니다.");
+
+            queryTimeoutSpinner = addSpinner(form, "조회 타임아웃(ms)", config.queryTimeoutMs <= 0 ? PgDbaConstants.DEFAULT_QUERY_TIMEOUT_MS : config.queryTimeoutMs, 1000, 120000);
+            queryTimeoutSpinner.setToolTipText("대시보드 탭 조회(SELECT)에 적용하는 statement_timeout(ms). 프로덕션 모드에서는 5000ms 고정입니다.");
+
+            addSectionLabel(form, "── 스냅샷 감사 임계치 ──");
+
+            minObserveSpinner = addSpinner(form, "스냅샷 최소 관측 기간(일)", config.snapshotMinObserveDays, 1, 365);
+            minObserveSpinner.setToolTipText("이 기간보다 짧게 관측된 데이터는 미사용 판정을 보류합니다.");
+            retentionSpinner = addSpinner(form, "스냅샷 보관 기간(일)", config.snapshotRetentionDays, 1, 3650);
+            retentionSpinner.setToolTipText("보관 기간이 지난 로컬 JSON 스냅샷을 정리합니다.");
+
+            autoCaptureCheck = new Button(form, SWT.CHECK);
+            autoCaptureCheck.setText("자동 스냅샷 캡처 (1일 1회, 대시보드 연결 시 · 꺼 두면 수동 전용)");
+            autoCaptureCheck.setSelection(config.autoCaptureDaily);
+            autoCaptureCheck.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 4, 1));
+            return area;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Account template / guide dialog (Tab 1 button: 계정 양식·안내문 설정...)
+    // ------------------------------------------------------------------
+
+    /**
+     * Account issuance template settings kept in local account-issuer-config.json: org prefixes, role/e-mail patterns,
+     * default password/team, VALID UNTIL default days and the issuance guide template.
+     */
+    public static class AccountTemplateSettingsDialog extends BaseDialog {
         private final PgDbaLocalStore.IssuerConfig config;
         private boolean saved;
 
@@ -158,15 +325,10 @@ public final class PgDbaDialogs {
         private Text serviceNameText;
         private Text consoleUrlText;
         private Spinner validDaysSpinner;
-        private Spinner minObserveSpinner;
-        private Spinner retentionSpinner;
-        private Combo executionModeCombo;
-        private Spinner autoRefreshSpinner;
-        private Button autoCaptureCheck;
         private Text guideTemplateText;
 
-        public AccountConfigDialog(@Nullable Shell parentShell, @NotNull PgDbaLocalStore.IssuerConfig config) {
-            super(parentShell, "PG DBA 계정 발급 템플릿 / 기본값 설정 (로컬 JSON)", null);
+        public AccountTemplateSettingsDialog(@Nullable Shell parentShell, @NotNull PgDbaLocalStore.IssuerConfig config) {
+            super(parentShell, "PG DBA 계정 양식 · 안내문 설정 (로컬 JSON)", null);
             this.config = config;
         }
 
@@ -200,13 +362,6 @@ public final class PgDbaDialogs {
             config.serviceName = serviceNameText.getText().trim();
             config.consoleUrl = consoleUrlText.getText().trim();
             config.defaultValidDays = validDaysSpinner.getSelection();
-            config.snapshotMinObserveDays = minObserveSpinner.getSelection();
-            config.snapshotRetentionDays = retentionSpinner.getSelection();
-            config.autoCaptureDaily = autoCaptureCheck.getSelection();
-            config.autoRefreshSeconds = autoRefreshSpinner.getSelection();
-            String mode = executionModeCombo.getText();
-            config.executionMode = mode.startsWith("자동") ? PgDbaConstants.MODE_AUTO
-                : mode.startsWith("프로덕션") ? PgDbaConstants.MODE_PRODUCTION : PgDbaConstants.MODE_MANUAL;
             config.guideTemplate = guideTemplateText.getText();
             try {
                 PgDbaLocalStore.saveConfig(config);
@@ -233,7 +388,7 @@ public final class PgDbaDialogs {
             infoData.widthHint = 760;
             info.setLayoutData(infoData);
             info.setText("저장 위치: " + PgDbaLocalStore.configFile()
-                + "\n소속 접두어·사내 도메인·초기 비밀번호·안내문 템플릿은 이 PC의 이 파일에만 저장됩니다 (플러그인 코드/리포지토리에 포함되지 않음).");
+                + "\n계정 발급(SQL 추출·안내문)에만 쓰이는 양식입니다. 소속 접두어·사내 도메인·초기 비밀번호·안내문 템플릿은 이 PC의 이 파일에만 저장됩니다 (플러그인 코드/리포지토리에 포함되지 않음).");
 
             Composite form = new Composite(area, SWT.NONE);
             form.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
@@ -242,7 +397,10 @@ public final class PgDbaDialogs {
             layout.marginWidth = 0;
             form.setLayout(layout);
 
+            addSectionLabel(form, "── 계정 식별 · 기본값 ──");
+
             prefixesText = addTextField(form, "소속 접두어 (쉼표 구분)", String.join(", ", config.orgPrefixes), 40, 3);
+            prefixesText.setToolTipText("계정 발급 탭의 '소속 접두어' 콤보박스에 이 목록이 그대로 표시됩니다 (예: rf, win).");
             rolePatternText = addTextField(form, "계정 아이디 패턴", config.rolePattern, 20, 1);
             rolePatternText.setToolTipText("사용 가능: {prefix}, {id}");
             emailPatternText = addTextField(form, "이메일 패턴", config.emailPattern, 20, 1);
@@ -254,27 +412,6 @@ public final class PgDbaDialogs {
             consoleUrlText = addTextField(form, "콘솔/접속 URL (안내문 참고용)", config.consoleUrl, 40, 3);
 
             validDaysSpinner = addSpinner(form, "VALID UNTIL 기본 일수", config.defaultValidDays, 1, 3650);
-            minObserveSpinner = addSpinner(form, "스냅샷 최소 관측 기간(일)", config.snapshotMinObserveDays, 1, 365);
-            retentionSpinner = addSpinner(form, "스냅샷 보관 기간(일)", config.snapshotRetentionDays, 1, 3650);
-            autoRefreshSpinner = addSpinner(form, "자동 갱신 주기(초)", config.autoRefreshSeconds <= 0 ? 15 : config.autoRefreshSeconds, 5, 3600);
-
-            Label modeLabel = new Label(form, SWT.NONE);
-            modeLabel.setText("실행 모드 기본값");
-            executionModeCombo = new Combo(form, SWT.READ_ONLY | SWT.DROP_DOWN);
-            executionModeCombo.setItems("수동 (버튼으로만 갱신)", "자동 (주기 갱신)", "프로덕션 (수동 · 짧은 timeout)");
-            executionModeCombo.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, false, false, 3, 1));
-            if (PgDbaConstants.MODE_AUTO.equals(config.executionMode)) {
-                executionModeCombo.select(1);
-            } else if (PgDbaConstants.MODE_PRODUCTION.equals(config.executionMode)) {
-                executionModeCombo.select(2);
-            } else {
-                executionModeCombo.select(0);
-            }
-
-            autoCaptureCheck = new Button(form, SWT.CHECK);
-            autoCaptureCheck.setText("자동 스냅샷 캡처 (1일 1회, 대시보드 연결 시 · 꺼 두면 수동 전용)");
-            autoCaptureCheck.setSelection(config.autoCaptureDaily);
-            autoCaptureCheck.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 4, 1));
 
             Label guideLabel = new Label(area, SWT.NONE);
             guideLabel.setText("발급 안내문 템플릿 — 사용 가능한 치환자: {id}, {email}, {password}, {valid_days}, {team}, {name}, {service}, {console_url}");
@@ -284,35 +421,6 @@ public final class PgDbaDialogs {
             guideTemplateText.setLayoutData(guideData);
             guideTemplateText.setText(config.guideTemplate);
             return area;
-        }
-
-        private static Text addTextField(Composite form, String label, @Nullable String value, int width, int span) {
-            Label l = new Label(form, SWT.NONE);
-            l.setText(label);
-            l.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 1, 1));
-            Text text = new Text(form, SWT.SINGLE | SWT.BORDER);
-            GridData data = new GridData(SWT.FILL, SWT.CENTER, true, false, span == 3 ? 3 : 1, 1);
-            data.widthHint = width * 8;
-            text.setLayoutData(data);
-            text.setText(value == null ? "" : value);
-            if (span == 1) {
-                new Label(form, SWT.NONE);
-                new Label(form, SWT.NONE);
-            }
-            return text;
-        }
-
-        private static Spinner addSpinner(Composite form, String label, int value, int min, int max) {
-            Label l = new Label(form, SWT.NONE);
-            l.setText(label);
-            l.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 1, 1));
-            Spinner spinner = new Spinner(form, SWT.BORDER);
-            spinner.setMinimum(min);
-            spinner.setMaximum(max);
-            spinner.setSelection(Math.max(min, Math.min(max, value)));
-            GridData data = new GridData(SWT.LEFT, SWT.CENTER, false, false, 3, 1);
-            spinner.setLayoutData(data);
-            return spinner;
         }
     }
 }

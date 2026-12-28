@@ -1109,6 +1109,22 @@ public class EntityEditor extends MultiPageDatabaseEditor
             }
         }
 
+        // A user-triggered Refresh (F5 / editor refresh button) on objects that support a full refresh (PostgreSQL
+        // tables, functions, schemas): clear cached metadata and re-read the object from the database, so that one
+        // Refresh action behaves the same as the explicit "force full refresh" command (Ctrl+Shift+F5).
+        // Navigator refresh events (DBNEvent) are the result of such a reload and must not trigger another reload.
+        if (force && isPersistedObject && !(source instanceof DBNEvent) && databaseObject instanceof DBPForceRefreshable forceRefreshable) {
+            try {
+                UIUtils.runWithDialog(monitor -> forceRefreshable.forceRefresh(monitor));
+            } catch (Throwable e) {
+                log.error("Error force refreshing object '" + databaseObject.getName() + "'", e);
+                DBWorkbench.getPlatformUI().showError(
+                    "새로 고침",
+                    "객체 메타데이터를 다시 읽는 중 오류가 발생했습니다.\n" + e.getMessage(),
+                    e);
+            }
+        }
+
         if (databaseObject != null) {
             // Refresh visual content in parts
             for (IEditorPart editor : editorMap.values()) {

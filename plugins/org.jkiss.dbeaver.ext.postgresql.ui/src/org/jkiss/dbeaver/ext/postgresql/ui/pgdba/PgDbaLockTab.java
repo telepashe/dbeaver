@@ -115,6 +115,13 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
 
     @Override
     protected void createContent(@NotNull Composite parent) {
+        PgDbaOps.createTabBanner(parent,
+            "블로킹 락 트리(pg_blocking_pids) · Idle/좀비 세션 · Prepared 트랜잭션 조회",
+            true,
+            "락 트리·세션 표·prepared 표 조회와 [새로고침]·[ALTER ROLE timeout 처방 SQL...](복사만)은 모두 SELECT 전용입니다. "
+                + "실제 변경은 [pg_cancel_backend (쿼리 취소)]·[pg_terminate_backend (세션 종료)] 두 버튼이 선택한 세션에만 실행하며, 확인 창에서 대상 PID·SQL을 보여 줍니다. "
+                + "자기 세션·rdsadmin·background worker는 자동 제외됩니다.");
+
         Composite toolbar = new Composite(parent, SWT.NONE);
         toolbar.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
         GridLayout toolbarLayout = new GridLayout(9, false);
@@ -134,6 +141,7 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
 
         Button refreshButton = new Button(toolbar, SWT.PUSH);
         refreshButton.setText("새로고침");
+        refreshButton.setToolTipText("조회 전용(SELECT) — 락 트리·세션·prepared 트랜잭션을 다시 읽습니다.");
         refreshButton.addListener(SWT.Selection, e -> reload(true));
 
         lockSummaryLabel = new Label(toolbar, SWT.NONE);
@@ -142,7 +150,7 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
 
         prescriptionButton = new Button(toolbar, SWT.PUSH);
         prescriptionButton.setText("ALTER ROLE timeout 처방 SQL...");
-        prescriptionButton.setToolTipText("idle_in_transaction_session_timeout / idle_session_timeout / statement_timeout 처방 SQL을 만들어 복사합니다 (자동 실행 없음)");
+        prescriptionButton.setToolTipText("조회·복사 전용(자동 실행 없음) — idle_in_transaction_session_timeout / idle_session_timeout / statement_timeout 처방 SQL문을 만들어 보여 주고 복사만 합니다.");
         prescriptionButton.addListener(SWT.Selection, e -> showPrescription());
 
         SashForm sash = new SashForm(parent, SWT.VERTICAL);
@@ -203,10 +211,12 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
 
         cancelButton = new Button(actions, SWT.PUSH);
         cancelButton.setText("pg_cancel_backend (쿼리 취소)");
+        cancelButton.setToolTipText("변경 실행(세션 영향) — 선택한 세션의 실행 중인 쿼리만 취소합니다. 실행 SQL: SELECT pg_cancel_backend(pid) FROM unnest(ARRAY[...]) — 확인 창에서 대상 세션과 SQL을 보여 줍니다.");
         cancelButton.addListener(SWT.Selection, e -> cancelOrTerminate(false));
 
         terminateButton = new Button(actions, SWT.PUSH);
         terminateButton.setText("pg_terminate_backend (세션 종료)");
+        terminateButton.setToolTipText("변경 실행(세션 강제 종료) — 선택한 세션을 끊고 진행 중 트랜잭션을 롤백합니다. 실행 SQL: SELECT pg_terminate_backend(pid) FROM unnest(ARRAY[...]) — 확인 창에서 대상 세션과 SQL을 보여 줍니다.");
         terminateButton.addListener(SWT.Selection, e -> cancelOrTerminate(true));
 
         Label hint = new Label(actions, SWT.NONE);
@@ -350,11 +360,14 @@ public class PgDbaLockTab extends PgDbaAbstractTab {
                 .append(" · ").append(PgDbaSql.truncate(PgDbaSql.oneLine(row.queryShort), 120));
         }
         String func = terminate ? "pg_terminate_backend" : "pg_cancel_backend";
-        String sql = "SELECT " + func + "(p.pid) AS " + func + ", p.pid FROM unnest(ARRAY[" + pids + "]) AS p(pid);";
+        String fpSql = "SELECT " + func + "(p.pid) AS " + func + ", p.pid FROM unnest(ARRAY[" + pids + "]) AS p(pid);";
         String warning = terminate
             ? "세션이 강제 종료됩니다. 진행 중 트랜잭션은 롤백됩니다."
             : "실행 중인 쿼리만 취소됩니다 (트랜잭션은 유지될 수 있음).";
-        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), requireTarget(), func, sql,
+        String sqlKind = terminate
+            ? "SELECT 함수 호출 — pg_terminate_backend(pid): 대상 세션 강제 종료 (변경 실행)"
+            : "SELECT 함수 호출 — pg_cancel_backend(pid): 실행 중 쿼리 취소 (변경 실행)";
+        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), requireTarget(), func, sqlKind, fpSql,
             warning + " 대상:" + description + (skipped.isEmpty() ? "" : "\n제외(보호): " + String.join(", ", skipped)), 30);
         if (done) {
             reload(true);

@@ -70,7 +70,8 @@ public class PostgreSchema implements
     PostgrePrivilegeOwner,
     DBPScriptObjectExt2,
     DBSNamespaceContainer,
-    DBSVisibilityScopeProvider
+    DBSVisibilityScopeProvider,
+    DBPForceRefreshable
 {
 
     private static final Log log = Log.getLog(PostgreSchema.class);
@@ -503,6 +504,11 @@ public class PostgreSchema implements
         PostgreSchema schema = database.schemaCache.refreshObject(monitor, database, this);
         database.cacheDataTypes(monitor, true);
         return schema;
+    }
+
+    @Override
+    public boolean forceRefresh(@NotNull DBRProgressMonitor monitor) throws DBException {
+        return PostgreForceRefreshSupport.forceRefresh(monitor, this);
     }
 
     /**

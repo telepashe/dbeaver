@@ -115,6 +115,13 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
 
     @Override
     protected void createContent(@NotNull Composite parent) {
+        PgDbaOps.createTabBanner(parent,
+            "Dead Tuple·autovacuum 임계·XID wraparound·인덱스 건강검진·진행률 조회",
+            true,
+            "표·트리·아래 상세를 채우는 조회와 [진행률만 새로고침]·[pgstattuple_approx]·[처방 SQL 복사]는 모두 SELECT 전용입니다. "
+                + "실제 변경은 [VACUUM (VERBOSE, ANALYZE)]·[ANALYZE VERBOSE] 두 버튼이 선택한 테이블에 실행하는 유지보수 명령뿐이며, 확인 창에서 SQL을 보여 줍니다. "
+                + "행을 선택하면 아래에 상세와 처방 SQL이 표시됩니다 — 인덱스 처방 실행은 Safe DDL Runner 또는 SQL 에디터에서 하세요.");
+
         infoLabel = new Label(parent, SWT.WRAP);
         GridData infoData = new GridData(GridData.FILL_HORIZONTAL);
         infoData.widthHint = 600;
@@ -162,20 +169,22 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
 
         vacuumButton = new Button(toolbar, SWT.PUSH);
         vacuumButton.setText("VACUUM (VERBOSE, ANALYZE)");
-        vacuumButton.setToolTipText("선택한 테이블에 VACUUM (VERBOSE, ANALYZE) 실행 — 확인 후 별도 auto-commit 세션");
+        vacuumButton.setToolTipText("변경 실행(유지보수 명령) — 선택한 테이블에 VACUUM (VERBOSE, ANALYZE)을 실행합니다. 마지막 선택 행이 대상이며, 확인 창에서 대상 테이블·SQL을 보여 준 뒤 별도 auto-commit 세션에서 실행합니다.");
         vacuumButton.addListener(SWT.Selection, e -> runVacuum(false));
 
         analyzeButton = new Button(toolbar, SWT.PUSH);
         analyzeButton.setText("ANALYZE VERBOSE");
+        analyzeButton.setToolTipText("변경 실행(통계 갱신) — 선택한 테이블에 ANALYZE VERBOSE를 실행합니다. 확인 창에서 SQL을 보여 준 뒤 별도 auto-commit 세션에서 실행합니다 (통계만 갱신, 데이터는 그대로).");
         analyzeButton.addListener(SWT.Selection, e -> runVacuum(true));
 
         pgstattupleButton = new Button(toolbar, SWT.PUSH);
         pgstattupleButton.setText("pgstattuple_approx");
-        pgstattupleButton.setToolTipText("선택 테이블의 정확한 bloat 수치 (pgstattuple 확장 설치 필요, approx는 샘플링)");
+        pgstattupleButton.setToolTipText("조회 전용(SELECT) — 선택 테이블의 정확한 bloat 수치(pgstattuple 확장 설치 필요, approx는 샘플링). DB를 변경하지 않습니다.");
         pgstattupleButton.addListener(SWT.Selection, e -> runPgstattuple());
 
         progressRefreshButton = new Button(toolbar, SWT.PUSH);
         progressRefreshButton.setText("진행률만 새로고침");
+        progressRefreshButton.setToolTipText("조회 전용(SELECT) — pg_stat_progress_* 진행률을 다시 읽습니다.");
         progressRefreshButton.addListener(SWT.Selection, e -> reload(false));
 
         deadTable = new Table(composite, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
@@ -277,7 +286,9 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
         String warning = analyzeOnly
             ? "ANALYZE는 통계만 갱신합니다."
             : "VACUUM은 트랜잭션 블록 안에서 실행할 수 없어 별도 auto-commit 세션에서 실행합니다. 장시간 트랜잭션·유휴 슬롯이 있으면 dead 튜플이 회수되지 않을 수 있습니다.";
-        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), requireTarget(), analyzeOnly ? "ANALYZE" : "VACUUM", sql, warning, 600);
+        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), requireTarget(), analyzeOnly ? "ANALYZE" : "VACUUM",
+            analyzeOnly ? "유지보수 명령 — ANALYZE VERBOSE (통계 갱신)" : "유지보수 명령 — VACUUM (VERBOSE, ANALYZE) (변경 실행)",
+            sql, warning, 600);
         if (done) {
             reload(true);
         }

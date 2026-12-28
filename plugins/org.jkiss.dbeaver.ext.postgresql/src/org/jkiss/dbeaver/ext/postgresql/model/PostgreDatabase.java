@@ -64,7 +64,8 @@ public class PostgreDatabase extends JDBCRemoteInstance
         DBPDataTypeProvider,
         DBSInstanceLazy,
         DBPObjectStatistics,
-        DBPObjectWithLazyDescription
+        DBPObjectWithLazyDescription,
+        DBPForceRefreshable
 {
 
     private static final Log log = Log.getLog(PostgreDatabase.class);
@@ -909,6 +910,11 @@ public class PostgreDatabase extends JDBCRemoteInstance
     @Override
     public void refreshObjectState(@NotNull DBRProgressMonitor monitor) throws DBCException {
 
+    }
+
+    @Override
+    public boolean forceRefresh(@NotNull DBRProgressMonitor monitor) throws DBException {
+        return PostgreForceRefreshSupport.forceRefresh(monitor, this);
     }
 
     @Override

@@ -81,6 +81,12 @@ public class PgDbaStatementsTab extends PgDbaAbstractTab {
 
     @Override
     protected void createContent(@NotNull Composite parent) {
+        PgDbaOps.createTabBanner(parent,
+            "pg_stat_statements(또는 Aurora) Top SQL 조회 · 복사 · EXPLAIN 병목 분석",
+            true,
+            "목록·상세 조회, [불러오기]·[SQL 에디터로 보내기]·[쿼리 복사]·[EXPLAIN 병목 분석]은 SELECT 전용 조회입니다 (EXPLAIN 창의 ANALYZE는 기본 꺼짐 — 실제 실행 시 창 안에 경고 표시). "
+                + "실제 변경은 [pg_stat_statements_reset()] 버튼 하나뿐이며, 확인 창에서 SQL을 보여 준 뒤 누적 통계를 0으로 초기화합니다.");
+
         infoLabel = new Label(parent, SWT.WRAP);
         GridData infoData = new GridData(GridData.FILL_HORIZONTAL);
         infoData.widthHint = 600;
@@ -117,24 +123,29 @@ public class PgDbaStatementsTab extends PgDbaAbstractTab {
 
         Button reloadButton = new Button(toolbar, SWT.PUSH);
         reloadButton.setText("불러오기");
+        reloadButton.setToolTipText("조회 전용(SELECT) — pg_stat_statements 목록을 다시 읽습니다.");
         reloadButton.addListener(SWT.Selection, e -> reload(true));
 
         new Label(toolbar, SWT.NONE).setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
 
         sendToEditorButton = new Button(toolbar, SWT.PUSH);
         sendToEditorButton.setText("SQL 에디터로 보내기");
+        sendToEditorButton.setToolTipText("조회·복사 전용 — 선택한 SQL 문을 새 SQL 에디터 탭으로 엽니다 (실행 안 함).");
         sendToEditorButton.addListener(SWT.Selection, e -> sendToEditor());
 
         copyButton = new Button(toolbar, SWT.PUSH);
         copyButton.setText("쿼리 복사");
+        copyButton.setToolTipText("복사 전용 — 선택한 SQL 문을 클립보드에 복사합니다 (실행 안 함).");
         copyButton.addListener(SWT.Selection, e -> copySelectedQuery());
 
         explainButton = new Button(toolbar, SWT.PUSH);
         explainButton.setText("EXPLAIN 병목 분석");
+        explainButton.setToolTipText("조회 전용(SELECT) — 선택한 SQL로 EXPLAIN 병목 분석 창을 엽니다. 기본은 부하 없는 일반 EXPLAIN(실제 실행 안 함)이며, ANALYZE를 체크해야 실제로 실행합니다.");
         explainButton.addListener(SWT.Selection, e -> openExplainAnalyzer());
 
         resetButton = new Button(toolbar, SWT.PUSH);
         resetButton.setText("pg_stat_statements_reset()");
+        resetButton.setToolTipText("변경 실행 — SELECT pg_stat_statements_reset(): 인스턴스 전체 누적 통계를 0으로 초기화합니다. 되돌릴 수 없으며 확인 창에서 SQL을 보여 줍니다.");
         resetButton.addListener(SWT.Selection, e -> resetStatements());
 
         table = new Table(parent, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
@@ -220,6 +231,7 @@ public class PgDbaStatementsTab extends PgDbaAbstractTab {
             return;
         }
         boolean done = PgDbaOps.confirmAndExecute(root.getShell(), requireTarget(), "pg_stat_statements_reset()",
+            "SELECT 함수 호출 — pg_stat_statements_reset(): 누적 통계 초기화 (변경 실행)",
             "SELECT pg_catalog.pg_stat_statements_reset();",
             "인스턴스 전체의 pg_stat_statements 누적 통계가 0으로 초기화됩니다. 되돌릴 수 없습니다.", 30);
         if (done) {

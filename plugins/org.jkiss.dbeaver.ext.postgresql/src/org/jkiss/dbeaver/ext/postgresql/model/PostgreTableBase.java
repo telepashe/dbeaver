@@ -55,7 +55,8 @@ public abstract class PostgreTableBase extends JDBCTable<PostgreDataSource, Post
     DBPScriptObjectExt2,
     PostgrePrivilegeOwner,
     DBPNamedObject2,
-    DBSObjectWithType, DBSDescriptionEditable
+    DBSObjectWithType, DBSDescriptionEditable,
+    DBPForceRefreshable
 {
     private static final Log log = Log.getLog(PostgreTableBase.class);
 
@@ -278,6 +279,12 @@ public abstract class PostgreTableBase extends JDBCTable<PostgreDataSource, Post
         PostgreSchema schema = getContainer().getSchema();
         invalidateRelatedCaches();
         return schema.getTableCache().refreshObject(monitor, schema, this);
+    }
+
+    @Override
+    public boolean forceRefresh(@NotNull DBRProgressMonitor monitor) throws DBException
+    {
+        return PostgreForceRefreshSupport.forceRefresh(monitor, this);
     }
 
     @Override

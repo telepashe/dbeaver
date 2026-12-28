@@ -76,7 +76,7 @@ public class PgDbaSafeDdlDialog extends BaseDialog {
     @Override
     protected Point getInitialSize() {
         Point size = super.getInitialSize();
-        return new Point(Math.max(size.x, 1000), Math.max(size.y, 760));
+        return new Point(Math.max(size.x, 1000), Math.max(size.y, 840));
     }
 
     @Override
@@ -99,12 +99,30 @@ public class PgDbaSafeDdlDialog extends BaseDialog {
         Composite area = super.createDialogArea(parent);
         GridData areaData = new GridData(GridData.FILL_BOTH);
         areaData.widthHint = 920;
-        areaData.heightHint = 640;
+        areaData.heightHint = 720;
         area.setLayoutData(areaData);
 
         Label targetLabel = new Label(area, SWT.NONE);
         targetLabel.setText("대상: " + target.dataSource.getContainer().getName() + " / " + target.database.getName()
             + "  ·  확인 후 별도 auto-commit 세션에서 실행합니다 (SQL 에디터 트랜잭션과 무관).");
+
+        Label principleLabel = new Label(area, SWT.WRAP);
+        GridData principleData = new GridData(GridData.FILL_HORIZONTAL);
+        principleData.widthHint = 880;
+        principleLabel.setLayoutData(principleData);
+        principleLabel.setText("자동 보호 원리 — ① [분석 (Pre-flight)]은 SELECT만으로 DDL lint와 대상 테이블의 대기 락·긴 트랜잭션(pg_locks / pg_stat_activity)을 미리 확인합니다. "
+            + "② [타임아웃 적용 실행]은 BEGIN; SET LOCAL lock_timeout·statement_timeout; … COMMIT; 으로 감싸 실행합니다(CONCURRENTLY·VACUUM 처럼 트랜잭션 안에서 못 쓰는 명령은 BEGIN 없이 SET 후 RESET하는 세션 레벨 래핑). "
+            + "lock_timeout은 락을 그 시간 안에 못 잡으면 55P03으로 빠르게 실패해 뒤따르는 쿼리 대기를 막고, statement_timeout은 한 문장이 그 시간을 넘으면 57014로 서버가 취소합니다. "
+            + "이 두 값은 이 실행 세션의 lock_timeout·statement_timeout을 이 창에서 고른 값으로 맞춥니다.");
+
+        Label cautionLabel = new Label(area, SWT.WRAP);
+        GridData cautionData = new GridData(GridData.FILL_HORIZONTAL);
+        cautionData.widthHint = 880;
+        cautionLabel.setLayoutData(cautionData);
+        cautionLabel.setForeground(area.getDisplay().getSystemColor(SWT.COLOR_DARK_RED));
+        cautionLabel.setText("⚠ 주의 — lock_timeout은 이미 잡은 락이나 작업 자체의 소요 시간은 제한하지 않습니다. 타임아웃으로 취소돼도 트랜잭션 래핑은 전부 롤백되지만, "
+            + "세션 레벨 래핑(CONCURRENTLY·VACUUM)은 일부만 완료된 채 남을 수 있습니다(예: INVALID 인덱스). "
+            + "실행 전 pg_dump 등 백업을 권장하며, [분석] 후 원본 SQL을 고치면 [타임아웃 적용 실행] 시 자동으로 다시 분석한 뒤 실행합니다.");
 
         Composite sqlRow = new Composite(area, SWT.NONE);
         sqlRow.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
@@ -137,6 +155,7 @@ public class PgDbaSafeDdlDialog extends BaseDialog {
         statementTimeoutCombo = new Combo(options, SWT.READ_ONLY | SWT.DROP_DOWN);
         statementTimeoutCombo.setItems(STATEMENT_LABELS);
         statementTimeoutCombo.select(1);
+        statementTimeoutCombo.setToolTipText("한 문장이 이 시간을 넘으면 서버가 취소(57014)합니다. 큰 테이블의 인덱스 생성·ALTER TABLE은 오래 걸릴 수 있으니 작업 크기에 맞게 조정하세요.");
 
         Button analyzeButton = new Button(options, SWT.PUSH);
         analyzeButton.setText("① 분석 (Pre-flight)");

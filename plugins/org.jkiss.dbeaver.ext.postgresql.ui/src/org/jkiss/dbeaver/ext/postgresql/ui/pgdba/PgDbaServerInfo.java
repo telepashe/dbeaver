@@ -41,6 +41,8 @@ public final class PgDbaServerInfo {
     public String userName = "";
     public String serverAddr = "";
     public String serverVersion = "";
+    /** Local time when this snapshot was probed (so the header can show how fresh the numbers are). */
+    public String probedAt = "";
     public int versionNum;
     public boolean inRecovery;
     public boolean txReadOnly;
@@ -95,10 +97,11 @@ public final class PgDbaServerInfo {
     @NotNull
     public String getConnectionSaturationLabel() {
         if (maxConnections <= 0) {
-            return "연결 ? / ?";
+            return String.format("세션 연결 ? / ? · active %d / idle %d", activeCount, idleCount);
         }
         double pct = 100.0 * currentConnections / maxConnections;
-        return String.format("연결 %d / %d (%.1f%%)", currentConnections, maxConnections, pct);
+        return String.format("세션 연결 %d / %d (%.1f%%) · active %d / idle %d",
+            currentConnections, maxConnections, pct, activeCount, idleCount);
     }
 
     @NotNull
@@ -123,6 +126,7 @@ public final class PgDbaServerInfo {
         PgDbaServerInfo info = new PgDbaServerInfo();
         info.dataSource = dataSource;
         info.database = database;
+        info.probedAt = PgDbaSql.nowText();
 
         String mainSql = "SELECT current_database() AS db_name,\n"
             + "       current_user AS db_user,\n"

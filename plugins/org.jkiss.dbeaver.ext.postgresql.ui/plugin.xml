@@ -569,6 +569,20 @@
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="F12"/>
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="F12"/>
         <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.goToDefinition" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="F12"/>
+
+        <!-- Show dependents (PostgreSQL, pg_depend reverse lookup): Shift+F12 -->
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.eclipse.ui.contexts.window" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.eclipse.ui.contexts.window" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.eclipse.ui.contexts.window" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.jkiss.dbeaver.ui.context.navigator" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.jkiss.dbeaver.ui.context.navigator" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.jkiss.dbeaver.ui.context.navigator" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="win32" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="gtk" sequence="SHIFT+F12"/>
+        <key commandId="org.jkiss.dbeaver.ext.postgresql.ui.showDependents" contextId="org.jkiss.dbeaver.ui.editors.sql.script.focused" schemeId="org.jkiss.dbeaver.defaultKeyScheme" platform="cocoa" sequence="SHIFT+F12"/>
     </extension>
 
     <extension point="org.eclipse.ui.menus">

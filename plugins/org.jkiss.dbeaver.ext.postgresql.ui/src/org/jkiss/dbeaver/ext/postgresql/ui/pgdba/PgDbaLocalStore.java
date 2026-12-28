@@ -83,6 +83,8 @@ public final class PgDbaLocalStore {
         public int autoRefreshSeconds = 15;
         public int snapshotMinObserveDays = 30;
         public int snapshotRetentionDays = 90;
+        /** Dashboard query timeout (ms) used to read server info and tab data in MANUAL/AUTO mode. */
+        public int queryTimeoutMs = PgDbaConstants.DEFAULT_QUERY_TIMEOUT_MS;
     }
 
     @NotNull
@@ -141,6 +143,12 @@ public final class PgDbaLocalStore {
             }
             if (config.executionMode == null) {
                 config.executionMode = PgDbaConstants.MODE_MANUAL;
+            }
+            if (config.autoRefreshSeconds <= 0) {
+                config.autoRefreshSeconds = 15;
+            }
+            if (config.queryTimeoutMs <= 0) {
+                config.queryTimeoutMs = PgDbaConstants.DEFAULT_QUERY_TIMEOUT_MS;
             }
             return config;
         } catch (Exception e) {

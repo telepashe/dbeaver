@@ -112,6 +112,13 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
     @Override
     protected void createContent(@NotNull Composite parent) {
+        PgDbaOps.createTabBanner(parent,
+            "미사용 테이블·함수 스냅샷 델타 감사 · 용량 회수 리포트 · 보안 Lint",
+            true,
+            "목록·영향도·보안 Lint 조회와 [스냅샷 저장 (지금)]·[용량 회수 리포트]·[조치 SQL 복사]는 SELECT와 로컬 JSON 저장만 수행합니다. "
+                + "실제 변경은 [권한 회수 (REVOKE)]·[이름 변경 (_dep_...)](테이블/함수) 버튼이 실행하는 REVOKE·ALTER ... RENAME DDL뿐이며, "
+                + "확인 창에서 SQL을 보여 주고 롤백 SQL을 로컬에 자동 저장합니다. 이름 변경은 호출부를 바로 깨트립니다(그게 목적).");
+
         Composite header = new Composite(parent, SWT.NONE);
         header.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
         GridLayout headerLayout = new GridLayout(2, false);
@@ -151,6 +158,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
         reportButton = new Button(buttons, SWT.PUSH);
         reportButton.setText("용량 회수 리포트");
+        reportButton.setToolTipText("조회 전용(SELECT) — 미사용 테이블·함수와 크기를 Markdown 표로 정리해 보여 줍니다 (복사 전용, 변경 없음).");
         reportButton.addListener(SWT.Selection, e -> showReclaimReport());
 
         autoCaptureButton = new Button(buttons, SWT.CHECK);
@@ -206,12 +214,12 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
         tableRevokeButton = new Button(toolbar, SWT.PUSH);
         tableRevokeButton.setText("권한 회수 (REVOKE)");
-        tableRevokeButton.setToolTipText("REVOKE ALL ON TABLE ... FROM PUBLIC/권한자 — 확인 후 실행, 롤백 SQL 자동 저장");
+        tableRevokeButton.setToolTipText("변경 실행(DDL) — REVOKE ALL ON TABLE ... FROM PUBLIC/권한자. 확인 창에서 실행될 SQL을 보여 주고, 롤백 SQL은 로컬에 자동 저장합니다.");
         tableRevokeButton.addListener(SWT.Selection, e -> deprecateSelectedTable(false));
 
         tableRenameButton = new Button(toolbar, SWT.PUSH);
         tableRenameButton.setText("이름 변경 (_dep_...)");
-        tableRenameButton.setToolTipText("ALTER TABLE ... RENAME TO _dep_YYYYMMDD_... — 확인 후 실행, 롤백 SQL 자동 저장");
+        tableRenameButton.setToolTipText("변경 실행(DDL) — ALTER TABLE ... RENAME TO _dep_YYYYMMDD_... . 확인 창에서 실행될 SQL을 보여 주고, 롤백 SQL은 로컬에 자동 저장합니다. 호출부가 즉시 깨집니다.");
         tableRenameButton.addListener(SWT.Selection, e -> deprecateSelectedTable(true));
 
         tableGrid = new Table(composite, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
@@ -267,12 +275,12 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
         funcRevokeButton = new Button(toolbar, SWT.PUSH);
         funcRevokeButton.setText("권한 회수 (REVOKE EXECUTE)");
-        funcRevokeButton.setToolTipText("REVOKE EXECUTE ON FUNCTION ... FROM PUBLIC/권한자 — 확인 후 실행, 롤백 SQL 자동 저장");
+        funcRevokeButton.setToolTipText("변경 실행(DDL) — REVOKE EXECUTE ON FUNCTION ... FROM PUBLIC/권한자. 확인 창에서 실행될 SQL을 보여 주고, 롤백 SQL은 로컬에 자동 저장합니다.");
         funcRevokeButton.addListener(SWT.Selection, e -> deprecateSelectedFunction(false));
 
         funcRenameButton = new Button(toolbar, SWT.PUSH);
         funcRenameButton.setText("이름 변경 (_dep_...)");
-        funcRenameButton.setToolTipText("ALTER FUNCTION ... RENAME TO _dep_YYYYMMDD_... — 호출부가 깨지는 대신 사용 여부를 바로 알 수 있음");
+        funcRenameButton.setToolTipText("변경 실행(DDL) — ALTER FUNCTION ... RENAME TO _dep_YYYYMMDD_... . 호출부가 깨지는 대신 사용 여부를 바로 알 수 있습니다. 확인 창에서 SQL을 보여 주고 롤백 SQL을 저장합니다.");
         funcRenameButton.addListener(SWT.Selection, e -> deprecateSelectedFunction(true));
 
         funcGrid = new Table(composite, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
@@ -316,6 +324,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         hint.setText("SECURITY DEFINER search_path · PUBLIC EXECUTE · public 확장 · 확장 버전 · autovacuum off · PK 없음 · password_encryption/SSL");
         lintCopyButton = new Button(toolbar, SWT.PUSH);
         lintCopyButton.setText("조치 SQL 복사");
+        lintCopyButton.setToolTipText("복사·조회 전용(SELECT) — 선택한 Lint 항목의 조치 SQL을 클립보드에 복사합니다 (실행 안 함).");
         lintCopyButton.addListener(SWT.Selection, e -> copyLintRemedy());
 
         lintGrid = new Table(composite, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
@@ -1168,6 +1177,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
             String rollbackPath = writeRollback(stamp, stat.schema + "." + stat.name, results[1]);
             boolean executed = PgDbaOps.confirmAndExecute(root.getShell(), target,
                 rename ? "소프트 디프리케이트(이름 변경) — " + stat.qualifiedName() : "소프트 디프리케이트(권한 회수) — " + stat.qualifiedName(),
+                rename ? "DDL 변경 — ALTER TABLE ... RENAME TO _dep_... (되돌릴 수 없음)" : "DDL 변경 — REVOKE ALL ON TABLE ... (권한 회수)",
                 results[0],
                 "롤백 SQL을 저장했습니다: " + rollbackPath
                     + "\nDDL은 데이터를 복구하지 못합니다. 필요하면 먼저 pg_dump 로 백업하세요. "
@@ -1307,6 +1317,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
             String rollbackFile = writeRollback(stamp, stat.schema + "." + stat.name + "(" + stat.identityArgs + ")", results[1]);
             boolean executed = PgDbaOps.confirmAndExecute(root.getShell(), target,
                 rename ? "소프트 디프리케이트(이름 변경) — " + stat.qualifiedName() : "소프트 디프리케이트(권한 회수) — " + stat.qualifiedName(),
+                rename ? "DDL 변경 — ALTER FUNCTION ... RENAME TO _dep_... (되돌릴 수 없음)" : "DDL 변경 — REVOKE EXECUTE ON FUNCTION ... (권한 회수)",
                 results[0],
                 "롤백 SQL을 저장했습니다: " + rollbackFile
                     + "\n함수 REVOKE는 트리거 실행을 막지 못하고, 이름 변경은 호출부를 즉시 깨뜨립니다(그게 목적). 유예 기간을 두고 확인하세요.",

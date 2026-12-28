@@ -19,7 +19,13 @@ package org.jkiss.dbeaver.ext.postgresql.ui.pgdba;
 import org.eclipse.jface.dialogs.MessageDialog;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.dnd.TextTransfer;
+import org.eclipse.swt.graphics.Font;
+import org.eclipse.swt.graphics.FontData;
+import org.eclipse.swt.layout.GridData;
+import org.eclipse.swt.layout.GridLayout;
+import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Display;
+import org.eclipse.swt.widgets.Label;
 import org.eclipse.swt.widgets.Shell;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
@@ -49,6 +55,52 @@ public final class PgDbaOps {
     }
 
     /**
+     * One-line safety banner shown at the top of every PG DBA dashboard tab: a badge telling whether the tab is
+     * read-only (SELECT) or also contains change-executing actions, plus a one-line summary of what the tab does
+     * and which buttons actually change something.
+     */
+    @NotNull
+    public static Composite createTabBanner(
+        @NotNull Composite parent,
+        @NotNull String summary,
+        boolean includesChanges,
+        @NotNull String detail
+    ) {
+        Composite banner = new Composite(parent, SWT.NONE);
+        banner.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        GridLayout layout = new GridLayout(2, false);
+        layout.marginWidth = 0;
+        layout.marginHeight = 0;
+        layout.horizontalSpacing = 8;
+        banner.setLayout(layout);
+
+        Label badge = new Label(banner, SWT.NONE);
+        badge.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
+        Font base = badge.getFont();
+        if (base != null && !base.isDisposed()) {
+            FontData[] data = base.getFontData();
+            for (FontData fd : data) {
+                fd.setStyle(fd.getStyle() | SWT.BOLD);
+            }
+            Font bold = new Font(badge.getDisplay(), data);
+            badge.setFont(bold);
+            badge.addListener(SWT.Dispose, e -> bold.dispose());
+        }
+        badge.setForeground(banner.getDisplay().getSystemColor(includesChanges ? SWT.COLOR_DARK_RED : SWT.COLOR_DARK_BLUE));
+        badge.setText(includesChanges ? "[조회 전용 SELECT + 변경 실행 포함]" : "[조회 전용 SELECT]");
+        badge.setToolTipText(includesChanges
+            ? "기본 조회는 SELECT만 수행하지만, 이 탭에는 실제로 DB를 변경하는 버튼이 포함되어 있습니다. 변경 버튼은 누르기 전에 실행될 SQL과 변경 여부를 확인 창으로 보여 줍니다."
+            : "이 탭은 SELECT 조회만 수행하며 DB를 변경하지 않습니다.");
+
+        Label text = new Label(banner, SWT.WRAP);
+        GridData textData = new GridData(GridData.FILL_HORIZONTAL);
+        textData.widthHint = 820;
+        text.setLayoutData(textData);
+        text.setText(summary + " — " + detail);
+        return banner;
+    }
+
+    /**
      * Asks for confirmation and executes the SQL on an isolated auto-commit connection.
      *
      * @return true when the statement finished without error
@@ -61,13 +113,70 @@ public final class PgDbaOps {
         @Nullable String extraWarning,
         int queryTimeoutSeconds
     ) {
-        String message = "다음 SQL을 별도 세션(auto-commit)에서 실행합니다.\n\n" + sql
-            + (extraWarning == null || extraWarning.isEmpty() ? "" : "\n\n⚠ " + extraWarning)
-            + "\n\n계속할까요?";
-        if (!UIUtils.confirmAction(shell, title, message)) {
+        return confirmAndExecute(shell, target, title, classifySql(sql), sql, extraWarning, queryTimeoutSeconds);
+    }
+
+    /**
+     * Same as {@link #confirmAndExecute(Shell, PgDbaTarget, String, String, String, int)} but shows an explicit
+     * SQL kind (e.g. "DDL 변경 — ALTER ROLE ... VALID UNTIL") so the user can tell whether the statement is a
+     * read-only SELECT or a change.
+     */
+    public static boolean confirmAndExecute(
+        @Nullable Shell shell,
+        @NotNull PgDbaTarget target,
+        @NotNull String title,
+        @NotNull String sqlKind,
+        @NotNull String sql,
+        @Nullable String extraWarning,
+        int queryTimeoutSeconds
+    ) {
+        boolean readOnly = sqlKind.startsWith("조회 전용");
+        String targetDesc = target.dataSource.getContainer().getName() + " / " + target.database.getName();
+        StringBuilder message = new StringBuilder();
+        message.append("══ 실행할 SQL ══\n").append(sql).append("\n\n");
+        message.append("• 실행 구분: ").append(sqlKind)
+            .append(readOnly ? "" : "  ⚠ (조회 전용 SELECT가 아닌 변경 명령입니다)").append("\n");
+        message.append("• 대상 연결: ").append(targetDesc).append("  (별도 세션 · auto-commit")
+            .append(queryTimeoutSeconds > 0 ? ", 제한 시간 " + queryTimeoutSeconds + "초" : "")
+            .append(")\n");
+        if (extraWarning != null && !extraWarning.isEmpty()) {
+            message.append("\n⚠ 주의\n").append(extraWarning).append("\n");
+        }
+        message.append("\n이 SQL을 실행할까요?");
+        if (!UIUtils.confirmAction(shell, title, message.toString())) {
             return false;
         }
         return execute(shell, target, title, sql, queryTimeoutSeconds);
+    }
+
+    /**
+     * Rough classification of a statement to label the confirmation dialog when the caller did not supply one.
+     */
+    @NotNull
+    public static String classifySql(@NotNull String sql) {
+        String cleaned = sql.replaceAll("(?s)/\\*.*?\\*/", " ");
+        StringBuilder body = new StringBuilder();
+        for (String line : cleaned.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("--")) {
+                continue;
+            }
+            body.append(trimmed).append(' ');
+        }
+        String upper = body.toString().trim().toUpperCase(java.util.Locale.ROOT);
+        if (upper.startsWith("SELECT") || upper.startsWith("WITH")) {
+            if (upper.matches("(?s).*\\b(PG_CANCEL_BACKEND|PG_TERMINATE_BACKEND|PG_STAT_STATEMENTS_RESET|PG_RELOAD_CONF|PG_ROTATE_LOGFILE|SET_CONFIG|NEXTVAL|SETVAL)\\b.*")) {
+                return "SELECT 함수 호출 — 부수 효과 있음 (세션/통계 변경 실행)";
+            }
+            return "조회 전용 SELECT (변경 없음)";
+        }
+        if (upper.startsWith("VACUUM") || upper.startsWith("ANALYZE")) {
+            return "유지보수 명령 — VACUUM/ANALYZE (변경 실행)";
+        }
+        if (upper.startsWith("EXPLAIN") && !upper.matches("(?s).*\\bANALYZE\\b.*")) {
+            return "조회 전용 EXPLAIN (실제 실행 안 함)";
+        }
+        return "변경 실행 — DDL/DML (되돌릴 수 없음) · 조회 전용 SELECT가 아님";
     }
 
     public static boolean execute(

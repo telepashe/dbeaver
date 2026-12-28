@@ -54,7 +54,7 @@ import java.util.stream.Collectors;
  */
 public class PostgreProcedure extends AbstractProcedure<PostgreDataSource, PostgreSchema>
     implements PostgreObject, PostgreScriptObject, PostgrePrivilegeOwner, DBPUniqueObject,
-        DBPOverloadedObject, DBPNamedObject2, DBPRefreshableObject, DBPScriptObjectExt2 {
+        DBPOverloadedObject, DBPNamedObject2, DBPRefreshableObject, DBPScriptObjectExt2, DBPForceRefreshable {
     private static final Log log = Log.getLog(PostgreProcedure.class);
     private static final String MISSING_AGGREGATE_FUNCTION = "-";
     private static final String PARALLEL_SAFE_CODE = "s";
@@ -920,6 +920,11 @@ public class PostgreProcedure extends AbstractProcedure<PostgreDataSource, Postg
     public DBSObject refreshObject(@NotNull DBRProgressMonitor monitor) throws DBException {
         invalidateCachedMetadata();
         return getContainer().getProceduresCache().refreshObject(monitor, getContainer(), this);
+    }
+
+    @Override
+    public boolean forceRefresh(@NotNull DBRProgressMonitor monitor) throws DBException {
+        return PostgreForceRefreshSupport.forceRefresh(monitor, this);
     }
 
     @Override

@@ -431,6 +431,8 @@ public class PgDbaShortcutsDialog extends BaseDialog {
             keys.add(mac ? "Command+P" : "Ctrl+P");
         } else if (CMD_GO_TO_DEFINITION.equals(commandId)) {
             keys.add("F12");
+        } else if (CMD_SHOW_DEPENDENTS.equals(commandId)) {
+            keys.add("Shift+F12");
         } else if (CMD_FORCE_FULL_REFRESH.equals(commandId)) {
             keys.add(mac ? "Command+Shift+F5" : "Ctrl+Shift+F5");
         }
@@ -476,7 +478,7 @@ public class PgDbaShortcutsDialog extends BaseDialog {
         entries.add(new ShortcutEntry(
             CMD_SHOW_DEPENDENTS,
             "pgdba.shortcuts.item.showDependents.name", "참조하는 객체 보기",
-            "pgdba.shortcuts.item.showDependents.desc", "pg_depend로 이 객체를 참조하는 뷰·함수·트리거 조회"));
+            "pgdba.shortcuts.item.showDependents.desc", "Shift+F12 — pg_depend로 이 객체를 참조하는 뷰·함수·트리거 조회 (FK 관계 포함)"));
         entries.add(new ShortcutEntry(
             CMD_FORCE_FULL_REFRESH,
             "pgdba.shortcuts.item.forceFullRefresh.name", "DDL·GRANT 완전 새로고침",

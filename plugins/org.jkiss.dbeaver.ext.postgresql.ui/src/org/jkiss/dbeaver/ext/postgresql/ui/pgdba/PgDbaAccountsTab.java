@@ -81,8 +81,9 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
     private Label roleIdPreview;
     private Table roleSetTable;
     private Text sqlPreviewText;
-    private Button createButton;
-    private Button guideButton;
+    private Button openEditorButton;
+    private Button copySqlButton;
+    private Button guideCopyButton;
     private boolean emailEdited;
     private boolean updatingEmail;
     private boolean formInitialized;
@@ -107,11 +108,21 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
 
     @Override
     protected void createContent(@NotNull Composite parent) {
+        PgDbaOps.createTabBanner(parent,
+            "계정 발급 SQL 생성 · VALID UNTIL 관리 · GRANT 역추적 · 계정 회수",
+            true,
+            "계정 목록·GRANT 역추적은 SELECT 전용 조회입니다. 변경 실행은 [만료일 연장...](ALTER ROLE ... VALID UNTIL)과 "
+                + "[계정 회수](REASSIGN OWNED → DROP OWNED → DROP ROLE) 두 버튼뿐이며, 실행 전 확인 창에서 실행될 SQL 전체와 구분을 보여 줍니다. "
+                + "계정 발급은 SQL만 만들며 자동 실행하지 않습니다 — [SQL 에디터로 열기]·[SQL 복사]로 직접 실행하세요.");
         SashForm sash = new SashForm(parent, SWT.VERTICAL);
         sash.setLayoutData(new GridData(GridData.FILL_BOTH));
         createIssueForm(sash);
         createAccountList(sash);
         sash.setWeights(45, 55);
+        // Fill the org prefix combo and defaults from the local config immediately, before the first DB load finishes.
+        config = editor.getConfig();
+        applyConfigToForm(true);
+        formInitialized = true;
     }
 
     private void createIssueForm(@NotNull Composite parent) {
@@ -182,11 +193,12 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
 
         Button loadPwButton = new Button(group, SWT.PUSH);
         loadPwButton.setText("로컬 설정값 불러오기");
+        loadPwButton.setToolTipText("로컬 설정(계정 양식·안내문 설정)의 기본 초기 비밀번호를 이 칸에 채웁니다.");
         loadPwButton.addListener(SWT.Selection, e -> {
             if (config != null && config.defaultPassword != null) {
                 passwordText.setText(config.defaultPassword);
             } else {
-                MessageDialog.openInformation(group.getShell(), "초기 비밀번호", "로컬 설정에 기본 초기 비밀번호가 없습니다. '템플릿/기본값 설정'에서 먼저 저장하세요.");
+                MessageDialog.openInformation(group.getShell(), "초기 비밀번호", "로컬 설정에 기본 초기 비밀번호가 없습니다. [계정 양식·안내문 설정...]에서 먼저 저장하세요.");
             }
         });
 
@@ -242,21 +254,28 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         buttonsLayout.marginHeight = 0;
         buttons.setLayout(buttonsLayout);
 
-        createButton = new Button(buttons, SWT.PUSH);
-        createButton.setText("계정 생성 실행");
-        createButton.addListener(SWT.Selection, e -> executeCreateAccount());
+        openEditorButton = new Button(buttons, SWT.PUSH);
+        openEditorButton.setText("SQL 에디터로 열기");
+        openEditorButton.setToolTipText("계정 발급 SQL을 새 SQL 에디터 탭으로 엽니다 — 자동 실행하지 않습니다. 에디터에서 세션·오류 메시지를 보며 내용을 확인한 뒤 직접 실행하세요.");
+        openEditorButton.addListener(SWT.Selection, e -> openCreateSqlInEditor());
 
-        guideButton = new Button(buttons, SWT.PUSH);
-        guideButton.setText("발급 안내문 생성 · 복사");
-        guideButton.addListener(SWT.Selection, e -> showGuide());
+        copySqlButton = new Button(buttons, SWT.PUSH);
+        copySqlButton.setText("SQL 복사");
+        copySqlButton.setToolTipText("아래 미리보기의 계정 발급 SQL 전체를 클립보드에 복사합니다 (실행 안 함).");
+        copySqlButton.addListener(SWT.Selection, e -> {
+            PgDbaOps.copyToClipboard(group.getShell(), sqlPreviewText.getText());
+            setStatus("계정 발급 SQL을 클립보드에 복사했습니다 (실행 안 함).", false);
+        });
+
+        guideCopyButton = new Button(buttons, SWT.PUSH);
+        guideCopyButton.setText("안내문 복사");
+        guideCopyButton.setToolTipText("발급 안내문 템플릿으로 만든 안내문을 클립보드에 복사합니다 (메일/메신저로 전달).");
+        guideCopyButton.addListener(SWT.Selection, e -> copyGuide());
 
         Button configButton = new Button(buttons, SWT.PUSH);
-        configButton.setText("템플릿/기본값 설정");
+        configButton.setText("계정 양식·안내문 설정...");
+        configButton.setToolTipText("계정 전용 설정 — 소속 접두어(rf, win), 계정 아이디/이메일 패턴, 기본 팀·만료일·초기 비밀번호, 발급 안내문 템플릿 (로컬 JSON).");
         configButton.addListener(SWT.Selection, e -> openConfigDialog());
-
-        Button copySqlButton = new Button(buttons, SWT.PUSH);
-        copySqlButton.setText("SQL 복사");
-        copySqlButton.addListener(SWT.Selection, e -> PgDbaOps.copyToClipboard(group.getShell(), sqlPreviewText.getText()));
     }
 
     private void createAccountList(@NotNull Composite parent) {
@@ -266,6 +285,11 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         layout.marginWidth = 0;
         layout.marginHeight = 2;
         listComposite.setLayout(layout);
+
+        Label listTitle = new Label(listComposite, SWT.WRAP);
+        listTitle.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        listTitle.setText("계정 목록 [조회 전용 SELECT] — pg_roles · pg_auth_members · pg_stat_activity 조회 결과입니다. "
+            + "[계정 목록 새로고침]·[GRANT 역추적 보기]는 SELECT만 수행하고, [만료일 연장...]·[계정 회수 (영향도 확인)]는 확인 창을 거쳐 변경 SQL을 실행합니다.");
 
         Composite toolbar = new Composite(listComposite, SWT.NONE);
         toolbar.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
@@ -283,6 +307,7 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
 
         includeReservedCheck = new Button(toolbar, SWT.CHECK);
         includeReservedCheck.setText("예약 롤(rds_*/pg_*) 포함");
+        includeReservedCheck.setToolTipText("조회 결과에 예약 롤(pg_*, rds_*)도 함께 표시합니다 (SELECT 조회만 바뀜).");
         includeReservedCheck.addListener(SWT.Selection, e -> {
             includeReserved = includeReservedCheck.getSelection();
             reload(true);
@@ -290,21 +315,24 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
 
         reloadButton = new Button(toolbar, SWT.PUSH);
         reloadButton.setText("계정 목록 새로고침");
+        reloadButton.setToolTipText("조회 전용(SELECT) — 계정(로그인 롤)과 NOLOGIN 권한 롤 목록을 다시 읽습니다.");
         reloadButton.addListener(SWT.Selection, e -> reload(true));
 
         new Label(toolbar, SWT.NONE).setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
 
         extendButton = new Button(toolbar, SWT.PUSH);
         extendButton.setText("만료일 연장...");
-        extendButton.setToolTipText("선택한 계정의 VALID UNTIL을 지금부터 N일 뒤로 연장합니다 (ALTER ROLE ... VALID UNTIL)");
+        extendButton.setToolTipText("변경 실행(DDL) — 선택한 계정의 VALID UNTIL을 지금부터 N일 뒤로 연장합니다. 실행 SQL: DO $$ EXECUTE format('ALTER ROLE %I VALID UNTIL %L', rolname, now() + interval 'N days') $$; 확인 창에서 SQL을 보여 준 뒤 별도 세션에서 실행합니다.");
         extendButton.addListener(SWT.Selection, e -> extendSelected());
 
         traceButton = new Button(toolbar, SWT.PUSH);
         traceButton.setText("GRANT 역추적 보기");
+        traceButton.setToolTipText("조회 전용(SELECT) — pg_shdepend · pg_default_acl · pg_auth_members · pg_db_role_setting을 읽어 이 역할이 소유·권한을 가진 객체, 기본 권한, 멤버십, 역할별 설정을 보여 줍니다. 변경 없음.");
         traceButton.addListener(SWT.Selection, e -> showGrantTrace());
 
         revokeButton = new Button(toolbar, SWT.PUSH);
         revokeButton.setText("계정 회수 (영향도 확인)");
+        revokeButton.setToolTipText("변경 실행(DDL, 되돌릴 수 없음) — 먼저 영향도(GRANT 역추적)를 보여 주고, 새 소유자를 입력하면 REASSIGN OWNED → DROP OWNED → DROP ROLE SQL을 확인 창에서 보여 준 뒤 실행합니다. 다른 DB의 객체는 그 DB에서 먼저 실행해야 합니다.");
         revokeButton.addListener(SWT.Selection, e -> revokeSelected());
 
         accountTable = new Table(listComposite, SWT.SINGLE | SWT.FULL_SELECTION | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
@@ -321,10 +349,15 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
     }
 
     private void openConfigDialog() {
-        PgDbaDialogs.AccountConfigDialog dialog = new PgDbaDialogs.AccountConfigDialog(root.getShell(), config);
+        // Reload from disk first so changes saved from the dashboard settings dialog are kept when saving.
+        editor.reloadConfig();
+        config = editor.getConfig();
+        PgDbaDialogs.AccountTemplateSettingsDialog dialog = new PgDbaDialogs.AccountTemplateSettingsDialog(root.getShell(), config);
         if (dialog.open() == Window.OK && dialog.isSaved()) {
             editor.reloadConfig();
+            config = editor.getConfig();
             applyConfigToForm(false);
+            setStatus("계정 양식·안내문 설정을 저장했습니다.", false);
         }
     }
 
@@ -423,9 +456,9 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         String comment = "소속: " + prefix() + " · 팀: " + team + " · 이름: " + name + " · 이메일: " + email;
 
         StringBuilder sql = new StringBuilder();
-        sql.append("-- 계정 발급 SQL (실행 시 대상: ")
+        sql.append("-- 계정 발급 SQL (대상 DB: ")
             .append(editor.getServerInfo() == null ? "?" : editor.getServerInfo().databaseName)
-            .append(")\n");
+            .append(") — 자동으로 실행되지 않았습니다. 내용을 확인한 뒤 SQL 에디터에서 직접 실행하세요.\n");
         sql.append("CREATE ROLE ").append(PgDbaSql.quoteIdent(role.isEmpty() ? "<아이디>" : role))
             .append(" WITH LOGIN PASSWORD ").append(PgDbaSql.quoteLiteral(pw.isEmpty() ? "<초기 비밀번호>" : pw)).append(";\n");
         sql.append("COMMENT ON ROLE ").append(PgDbaSql.quoteIdent(role.isEmpty() ? "<아이디>" : role))
@@ -452,12 +485,16 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         roleIdPreview.setText("계정 아이디: " + (role.isEmpty() ? "-" : role) + "   ·   이메일: "
             + (emailText == null ? "" : emailText.getText().trim()) + "   ·   유효기간: " + days + "일");
         sqlPreviewText.setText(buildCreateSql());
-        if (createButton != null && !createButton.isDisposed()) {
-            createButton.setEnabled(!role.isEmpty() && !employeeId().isEmpty()
-                && passwordText != null && !passwordText.getText().isEmpty());
+        boolean ready = !role.isEmpty() && !employeeId().isEmpty();
+        boolean passwordReady = passwordText != null && !passwordText.getText().isEmpty();
+        if (openEditorButton != null && !openEditorButton.isDisposed()) {
+            openEditorButton.setEnabled(ready && passwordReady);
         }
-        if (guideButton != null && !guideButton.isDisposed()) {
-            guideButton.setEnabled(!role.isEmpty());
+        if (copySqlButton != null && !copySqlButton.isDisposed()) {
+            copySqlButton.setEnabled(!role.isEmpty());
+        }
+        if (guideCopyButton != null && !guideCopyButton.isDisposed()) {
+            guideCopyButton.setEnabled(ready);
         }
     }
 
@@ -478,29 +515,35 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
             .replace("{console_url}", cfg.consoleUrl == null ? "" : cfg.consoleUrl);
     }
 
-    private void showGuide() {
-        String guide = buildGuideText();
-        new PgDbaDialogs.TextDialog(root.getShell(), "발급 안내문 — " + roleName(),
-            "로컬 템플릿(account-issuer-config.json)으로 만든 안내문입니다. '복사' 후 메일/메신저로 전달하세요.",
-            guide, false).open();
-    }
-
-    private void executeCreateAccount() {
+    private void copyGuide() {
         String role = roleName();
         if (role.isEmpty() || employeeId().isEmpty()) {
-            MessageDialog.openWarning(root.getShell(), "계정 생성", "소속 접두어와 사번을 입력해 주세요.");
+            MessageDialog.openWarning(root.getShell(), "발급 안내문", "소속 접두어와 사번을 입력해 주세요.");
+            return;
+        }
+        String guide = buildGuideText();
+        PgDbaOps.copyToClipboard(root.getShell(), guide);
+        setStatus("발급 안내문을 클립보드에 복사했습니다 — " + role + " (메일/메신저로 전달하세요).", false);
+    }
+
+    /**
+     * Opens the generated account-issuance SQL in a new SQL editor tab. Nothing is executed here so that the user can
+     * watch session state and error messages in their own SQL editor.
+     */
+    private void openCreateSqlInEditor() {
+        String role = roleName();
+        if (role.isEmpty() || employeeId().isEmpty()) {
+            MessageDialog.openWarning(root.getShell(), "계정 발급 SQL", "소속 접두어와 사번을 입력해 주세요.");
             return;
         }
         if (passwordText.getText().isEmpty()) {
-            MessageDialog.openWarning(root.getShell(), "계정 생성", "초기 비밀번호를 입력하거나 로컬 설정값을 불러와 주세요.");
+            MessageDialog.openWarning(root.getShell(), "계정 발급 SQL", "초기 비밀번호를 입력하거나 [로컬 설정값 불러오기]로 불러와 주세요.");
             return;
         }
+        PgDbaTarget target = requireTarget();
         String sql = buildCreateSql();
-        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), requireTarget(), "계정 생성 — " + role, sql,
-            "같은 이름의 롤이 이미 있으면 실패합니다. 초기 비밀번호는 안내문 전달 후 변경하도록 안내하세요.", 60);
-        if (done) {
-            reload(true);
-        }
+        PgDbaOps.openSqlConsole(target, "계정 발급 — " + role, sql);
+        setStatus("계정 발급 SQL을 SQL 에디터로 열었습니다 — 자동 실행하지 않았습니다. 내용을 확인한 뒤 직접 실행하세요.", false);
     }
 
     @Nullable
@@ -550,7 +593,8 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         }
         String sql = "DO $$\nBEGIN\n    EXECUTE format('ALTER ROLE %I VALID UNTIL %L', "
             + PgDbaSql.quoteLiteral(row.rolname) + ", now() + interval '" + days + " days');\nEND\n$$;\n";
-        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), target, "만료일 연장 — " + row.rolname, sql,
+        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), target, "만료일 연장 — " + row.rolname,
+            "DDL 변경 — ALTER ROLE ... VALID UNTIL (만료일 연장)", sql,
             "VALID UNTIL은 비밀번호 인증에만 적용됩니다. 이미 맺힌 세션은 유지될 수 있습니다.", 30);
         if (done) {
             reload(true);
@@ -694,7 +738,8 @@ public class PgDbaAccountsTab extends PgDbaAbstractTab {
         String warning = "DROP OWNED BY 는 이 롤이 소유한 객체를 삭제하고 권한을 회수합니다. 되돌릴 수 없습니다. "
             + (row.activeSessions > 0 ? "현재 활성 세션 " + row.activeSessions + "개 — 먼저 종료하세요. " : "")
             + "위 영향도 요약(GRANT 역추적)을 확인했는지 다시 확인하세요.";
-        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), target, "계정 회수 — " + row.rolname, sql, warning, 120);
+        boolean done = PgDbaOps.confirmAndExecute(root.getShell(), target, "계정 회수 — " + row.rolname,
+            "DDL 변경 — REASSIGN OWNED → DROP OWNED → DROP ROLE (되돌릴 수 없음)", sql, warning, 120);
         if (done) {
             reload(true);
         }
