@@ -596,7 +596,7 @@ public class PgDbaBloatTab extends PgDbaAbstractTab {
                         + (info.isLastScanColumnsSupported() && !unused.getString(r, "last_idx_scan").isEmpty()
                             ? " · 마지막 스캔 " + PgDbaSql.formatTimestamp(unused.get(r, "last_idx_scan")) : "")
                         + " — PK/UNIQUE 제약·replica identity·확장 소유 인덱스는 제외됨";
-                    finding.remedy = "-- 정리 전 스냅샷 델타(장기 미사용)로 한 번 더 확인 후\nDROP INDEX CONCURRENTLY " + PgDbaSql.qualified(schema, index) + ";\n-- " + unused.getString(r, "index_def");
+                    finding.remedy = "-- 정리 전 스냅샷 비교(장기 미사용)로 한 번 더 확인 후\nDROP INDEX CONCURRENTLY " + PgDbaSql.qualified(schema, index) + ";\n-- " + unused.getString(r, "index_def");
                     findings.add(finding);
                 }
             } catch (Exception e) {

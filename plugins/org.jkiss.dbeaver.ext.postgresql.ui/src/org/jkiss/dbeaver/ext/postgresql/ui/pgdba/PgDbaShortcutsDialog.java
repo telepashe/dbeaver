@@ -465,7 +465,7 @@ public class PgDbaShortcutsDialog extends BaseDialog {
         entries.add(new ShortcutEntry(
             PgDbaConstants.CMD_OPEN_AUDIT,
             "pgdba.shortcuts.item.audit.name", "미사용 객체 스냅샷 감사 · 보안 Lint 탭",
-            "pgdba.shortcuts.item.audit.desc", "스냅샷 델타 감사·용량 회수 리포트·보안 Lint 탭으로 바로 열기"));
+            "pgdba.shortcuts.item.audit.desc", "스냅샷 이후 사용 변화 감사·용량 회수 리포트·보안 Lint 탭으로 바로 열기"));
         entries.add(new ShortcutEntry(
             PgDbaConstants.CMD_OPEN_BUFFERCACHE,
             "pgdba.shortcuts.item.buffercache.name", "버퍼 캐시 · 워밍 (pg_buffercache) 탭",

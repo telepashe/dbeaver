@@ -59,6 +59,7 @@ public final class PgDbaConstants {
 
     public static final String LOCAL_DIR = ".dbeaver-pg-lite";
     public static final String CONFIG_FILE = "account-issuer-config.json";
+    public static final String LINT_RULES_FILE = "security-lint-rules.json";
     public static final String SNAPSHOT_DIR = "pg-dba-snapshots";
     public static final String BUFFERCACHE_PREFIX = "buffercache-";
     public static final String ROLLBACK_DIR = "pg-dba-rollbacks";

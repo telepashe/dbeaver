@@ -44,15 +44,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Tab 5 — 미사용 테이블/함수 스냅샷 감사(로컬 JSON 델타) · 영향도 · 정리용 샘플 SQL(복사 전용) ·
+ * Tab 5 — 미사용 테이블/함수 스냅샷 비교 감사(로컬 JSON 사용 변화) · 영향도 · 정리용 샘플 SQL(복사 전용) ·
  * 용량 회수 리포트 · 보안 Lint. 조회 전용(SELECT) + 로컬 JSON 저장만 수행한다.
  */
 public class PgDbaAuditTab extends PgDbaAbstractTab {
 
     private static final String[] TABLE_GRADE_FILTERS = {"전체", "미사용 후보 (A+B)", "A · 미사용(청정)", "B · 윈도우 내 조용", "사용 중", "판정 불가"};
     private static final String[] FUNC_GRADE_FILTERS = {"전체", "미사용 후보 (A+B)", "A · 미사용(청정)", "B · 윈도우 내 조용", "사용 중", "판정 불가"};
+    private static final Pattern LINT_PLACEHOLDER_PATTERN = Pattern.compile("\\{([A-Za-z_][A-Za-z0-9_]*)\\}");
 
     private static final class LintRow {
         String severity = "";
@@ -60,12 +63,18 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         String object = "";
         String detail = "";
         String remedy = "";
+        String ruleId = "";
+        String ruleName = "";
+        String ruleDescription = "";
+        String ruleSql = "";
     }
 
     // loaded data
     private volatile PgDbaSnapshot.Comparison comparison = new PgDbaSnapshot.Comparison();
     private volatile List<PgDbaSnapshot> snapshots = new ArrayList<>();
     private volatile List<LintRow> lintRows = new ArrayList<>();
+    private volatile List<PgDbaLocalStore.LintRule> lintRules = new ArrayList<>();
+    private volatile String lintRuleSummary = "";
     private volatile String bannerText = "";
     private volatile String snapshotInfoText = "";
     private volatile long databaseSizeBytes;
@@ -107,6 +116,8 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
     private Table lintGrid;
     private Text lintDetailText;
     private Button lintCopyButton;
+    private Button lintRulesButton;
+    private Label lintHintLabel;
 
     public PgDbaAuditTab(@NotNull PgDbaDashboardEditor editor) {
         super(editor, PgDbaConstants.TAB_AUDIT, "미사용 객체 스냅샷 감사 · 보안 Lint");
@@ -115,7 +126,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
     @Override
     protected void createContent(@NotNull Composite parent) {
         PgDbaOps.createTabBanner(parent,
-            "미사용 테이블·함수 스냅샷 델타 감사 · 용량 회수 리포트 · 보안 Lint",
+            "미사용 테이블·함수 스냅샷 비교 감사 · 용량 회수 리포트 · 보안 Lint",
             false,
             "목록·영향도·보안 Lint 조회와 [스냅샷 저장]은 SELECT와 로컬 JSON 저장만 수행합니다. 정리용 SQL(REVOKE·RENAME)은 이 대시보드에서 실행하지 않으며 "
                 + "[정리용 샘플 SQL 보기/복사]로 생성·복사만 합니다.",
@@ -198,11 +209,11 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         innerFolder.setSimple(true);
 
         CTabItem tableItem = new CTabItem(innerFolder, SWT.NONE);
-        tableItem.setText("미사용 테이블 (스냅샷 델타)");
+        tableItem.setText("미사용 테이블 (스냅샷 이후 사용 변화)");
         tableItem.setControl(createTableAuditComposite(innerFolder));
 
         CTabItem funcItem = new CTabItem(innerFolder, SWT.NONE);
-        funcItem.setText("미사용 함수 (스냅샷 델타)");
+        funcItem.setText("미사용 함수 (스냅샷 이후 사용 변화)");
         funcItem.setControl(createFuncAuditComposite(innerFolder));
 
         lintFolderItem = new CTabItem(innerFolder, SWT.NONE);
@@ -263,8 +274,8 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         tableGrid.setLayoutData(new GridData(GridData.FILL_BOTH));
         tableGrid.setHeaderVisible(true);
         tableGrid.setLinesVisible(true);
-        String[] columns = {"등급", "스키마", "테이블", "총 크기", "seq Δ", "idx Δ", "DML Δ", "최근 스캔 (seq / idx)", "사유"};
-        int[] widths = {160, 120, 210, 90, 70, 70, 70, 230, 380};
+        String[] columns = {"등급", "스키마", "테이블", "총 크기", "스캔 증가", "인덱스 스캔 증가", "쓰기(DML) 증가", "최근 스캔 (seq / idx)", "사유"};
+        int[] widths = {160, 120, 210, 90, 90, 110, 100, 230, 360};
         for (int i = 0; i < columns.length; i++) {
             UIUtils.createTableColumn(tableGrid, SWT.LEFT, columns[i]).setWidth(widths[i]);
         }
@@ -319,8 +330,8 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         funcGrid.setLayoutData(new GridData(GridData.FILL_BOTH));
         funcGrid.setHeaderVisible(true);
         funcGrid.setLinesVisible(true);
-        String[] columns = {"등급", "스키마", "함수(인자)", "언어", "calls Δ", "calls", "total ms", "트리거/PUBLIC", "사유"};
-        int[] widths = {160, 110, 280, 90, 70, 80, 90, 130, 340};
+        String[] columns = {"등급", "스키마", "함수(인자)", "언어", "호출 증가", "누적 호출", "누적 시간(ms)", "트리거/PUBLIC", "사유"};
+        int[] widths = {160, 110, 280, 90, 80, 80, 100, 130, 340};
         for (int i = 0; i < columns.length; i++) {
             UIUtils.createTableColumn(funcGrid, SWT.LEFT, columns[i]).setWidth(widths[i]);
         }
@@ -347,13 +358,17 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
         Composite toolbar = new Composite(composite, SWT.NONE);
         toolbar.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout toolbarLayout = new GridLayout(2, false);
+        GridLayout toolbarLayout = new GridLayout(3, false);
         toolbarLayout.marginWidth = 0;
         toolbarLayout.marginHeight = 0;
         toolbar.setLayout(toolbarLayout);
-        Label hint = new Label(toolbar, SWT.NONE);
-        hint.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        hint.setText("SECURITY DEFINER search_path · PUBLIC EXECUTE · public 확장 · 확장 버전 · autovacuum off · PK 없음 · password_encryption/SSL");
+        lintHintLabel = new Label(toolbar, SWT.NONE);
+        lintHintLabel.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        lintHintLabel.setText("보안 Lint 기준 목록은 [불러오기 / 새로고침] 또는 [보안 Lint 점검]을 누르면 불러옵니다.");
+        lintRulesButton = new Button(toolbar, SWT.PUSH);
+        lintRulesButton.setText("기준 · SQL 보기 / 편집");
+        lintRulesButton.setToolTipText("보안 Lint 기준 목록(켬/끔, 등급, 이름, 설명)과 각 기준이 실행하는 실제 SELECT 쿼리·조치 SQL 템플릿을 보고 편집합니다. 기준 추가·수정·삭제·기본값 복원을 지원하며 이 PC의 .dbeaver-pg-lite/security-lint-rules.json 에만 저장됩니다.");
+        lintRulesButton.addListener(SWT.Selection, e -> openLintRulesDialog());
         lintCopyButton = new Button(toolbar, SWT.PUSH);
         lintCopyButton.setText("조치 SQL 복사");
         lintCopyButton.setToolTipText("복사·조회 전용(SELECT) — 선택한 Lint 항목의 조치 SQL을 클립보드에 복사합니다 (실행 안 함).");
@@ -372,7 +387,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
         lintDetailText = new Text(composite, SWT.MULTI | SWT.READ_ONLY | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
         GridData detailData = new GridData(GridData.FILL_HORIZONTAL);
-        detailData.heightHint = 100;
+        detailData.heightHint = 180;
         lintDetailText.setLayoutData(detailData);
         UIUtils.applyMonospaceFont(lintDetailText);
         return composite;
@@ -465,6 +480,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         PgDbaSnapshot.Comparison result = PgDbaSnapshot.compare(loaded, cfg.snapshotMinObserveDays);
 
         List<LintRow> lint = new ArrayList<>();
+        List<PgDbaLocalStore.LintRule> rules = PgDbaLocalStore.loadLintRules();
         long dbSize = 0;
         try (PgDbaQueryService.DbSession session = PgDbaQueryService.open(monitor, target.database, "보안 Lint")) {
             try {
@@ -476,13 +492,24 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
             } catch (Exception e) {
                 log.debug("db size query failed: " + e.getMessage());
             }
-            collectSecurityLint(session, info, lint, timeoutMs);
+            collectSecurityLint(session, rules, lint, timeoutMs);
         }
+
+        int enabledRules = 0;
+        for (PgDbaLocalStore.LintRule rule : rules) {
+            if (rule != null && rule.enabled) {
+                enabledRules++;
+            }
+        }
+        String ruleSummary = "보안 Lint 활성 기준 " + enabledRules + " / 전체 " + rules.size()
+            + "개 — 기준별 실행 SELECT 쿼리와 설정은 [기준 · SQL 보기 / 편집]에서 확인·변경합니다.";
 
         synchronized (this) {
             this.snapshots = loaded;
             this.comparison = result;
             this.lintRows = lint;
+            this.lintRules = rules;
+            this.lintRuleSummary = ruleSummary;
             this.databaseSizeBytes = dbSize;
             this.capturedNow = captured;
             this.captureNote = note;
@@ -509,7 +536,7 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         }
         if (result.snapshotCount > 0 && !result.unresolvedReason.isEmpty()) {
             text.append("\n판정 보류: ").append(result.unresolvedReason)
-                .append(" — 스냅샷을 꾸준히 저장하면(예: 매일/매주) 델타로 미사용을 판정합니다.");
+                .append(" — 스냅샷을 꾸준히 저장하면(예: 매일/매주) 스냅샷 사이의 사용 증가량으로 미사용을 판정합니다.");
         }
         if (count == 0) {
             text.append("\n아직 스냅샷이 없습니다. '스냅샷 저장'을 눌러 기준선을 만드세요.");
@@ -519,180 +546,142 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
 
     private void collectSecurityLint(
         @NotNull PgDbaQueryService.DbSession session,
-        @NotNull PgDbaServerInfo info,
+        @NotNull List<PgDbaLocalStore.LintRule> rules,
         @NotNull List<LintRow> lint,
         int timeoutMs
     ) {
-        // 1. SECURITY DEFINER without search_path
-        try {
-            PgDbaQueryService.Table t = session.query(
-                "SELECT n.nspname AS schema_name, p.proname AS name, pg_get_function_identity_arguments(p.oid) AS args\n"
-                    + "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace\n"
-                    + "WHERE p.prosecdef\n"
-                    + "  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast'\n"
-                    + "  AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}'::text[])) AS c WHERE c ILIKE 'search_path=%')\n"
-                    + "ORDER BY 1, 2 LIMIT 200",
-                timeoutMs);
-            for (int r = 0; r < t.rowCount(); r++) {
-                LintRow row = new LintRow();
-                String schema = t.getString(r, "schema_name");
-                String name = t.getString(r, "name");
-                String args = t.getString(r, "args");
-                row.severity = "WARN";
-                row.title = "SECURITY DEFINER 함수에 search_path 고정 없음";
-                row.object = schema + "." + name + "(" + args + ")";
-                row.detail = "함수 실행자의 search_path를 hijack할 수 있습니다 (악성 객체로 권한 상승 가능).";
-                row.remedy = "ALTER FUNCTION " + PgDbaSql.qualified(schema, name) + "(" + args
-                    + ") SET search_path = pg_catalog, pg_temp;";
-                lint.add(row);
+        for (PgDbaLocalStore.LintRule rule : rules) {
+            if (rule == null || !rule.enabled) {
+                continue;
             }
-        } catch (Exception e) {
-            log.debug("lint secdef query failed: " + e.getMessage());
-        }
-        // 2. PUBLIC EXECUTE on SECURITY DEFINER functions
-        try {
-            PgDbaQueryService.Table t = session.query(
-                "SELECT n.nspname AS schema_name, p.proname AS name, pg_get_function_identity_arguments(p.oid) AS args,\n"
-                    + "       (p.proacl IS NULL) AS default_acl\n"
-                    + "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace\n"
-                    + "WHERE p.prosecdef AND p.prokind IN ('f', 'p')\n"
-                    + "  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast'\n"
-                    + "  AND (p.proacl IS NULL OR EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))\n"
-                    + "ORDER BY 1, 2 LIMIT 200",
-                timeoutMs);
-            for (int r = 0; r < t.rowCount(); r++) {
-                LintRow row = new LintRow();
-                String schema = t.getString(r, "schema_name");
-                String name = t.getString(r, "name");
-                String args = t.getString(r, "args");
-                row.severity = "WARN";
-                row.title = "SECURITY DEFINER 함수에 PUBLIC EXECUTE 허용";
-                row.object = schema + "." + name + "(" + args + ")";
-                row.detail = t.getBoolean(r, "default_acl")
-                    ? "proacl IS NULL — 함수 생성 기본값(PUBLIC EXECUTE)이 그대로입니다."
-                    : "aclexplode(proacl)에 grantee=PUBLIC(0)이 포함되어 있습니다.";
-                row.remedy = "REVOKE EXECUTE ON FUNCTION " + PgDbaSql.qualified(schema, name) + "(" + args + ") FROM PUBLIC;";
-                lint.add(row);
+            String problem = PgDbaLocalStore.lintSqlProblem(rule.sql);
+            if (problem != null) {
+                lint.add(ruleErrorRow(rule, problem));
+                continue;
             }
-        } catch (Exception e) {
-            log.debug("lint public execute query failed: " + e.getMessage());
-        }
-        // 3. Extensions in public schema
-        try {
-            PgDbaQueryService.Table t = session.query(
-                "SELECT e.extname, e.extversion FROM pg_catalog.pg_extension e WHERE e.extnamespace = 'public'::regnamespace ORDER BY 1",
-                timeoutMs);
-            for (int r = 0; r < t.rowCount(); r++) {
-                LintRow row = new LintRow();
-                row.severity = "INFO";
-                row.title = "확장이 public 스키마에 설치됨";
-                row.object = t.getString(r, "extname") + " " + t.getString(r, "extversion");
-                row.detail = "public 스키마는 기본적으로 모든 사용자에게 CREATE 권한이 있는 경우가 많아 확장 함수 노출 위험이 있습니다 (Supabase splinter 0014).";
-                row.remedy = "-- 신규 설치는 전용 스키마 권장: CREATE SCHEMA extensions; CREATE EXTENSION " + t.getString(r, "extname") + " SCHEMA extensions;\n-- 이미 설치된 확장은 ALTER EXTENSION ... SET SCHEMA ... 로 이동 (의존 함수 영향 확인 후)";
-                lint.add(row);
+            try {
+                PgDbaQueryService.Table t = session.query(rule.sql, timeoutMs);
+                appendLintRows(rule, t, lint);
+            } catch (Exception e) {
+                log.debug("lint rule failed [" + rule.id + "]: " + e.getMessage());
+                lint.add(ruleErrorRow(rule, e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
             }
-        } catch (Exception e) {
-            log.debug("lint extension public query failed: " + e.getMessage());
         }
-        // 4. Outdated extensions
-        try {
-            PgDbaQueryService.Table t = session.query(
-                "SELECT e.extname, e.extversion AS installed, a.default_version AS available\n"
-                    + "FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_available_extensions a ON a.name = e.extname\n"
-                    + "WHERE a.default_version <> e.extversion ORDER BY 1",
-                timeoutMs);
-            for (int r = 0; r < t.rowCount(); r++) {
-                LintRow row = new LintRow();
-                row.severity = "WARN";
-                row.title = "확장 버전이 최신이 아님";
-                row.object = t.getString(r, "extname") + " " + t.getString(r, "installed") + " → " + t.getString(r, "available");
-                row.detail = "설치된 확장보다 사용 가능한 기본 버전이 더 높습니다. 주요 버전 업그레이드(Blue/Green·pg_upgrade) 전에는 모든 확장을 최신으로 올려야 합니다.";
-                row.remedy = "ALTER EXTENSION " + PgDbaSql.quoteIdent(t.getString(r, "extname")) + " UPDATE;";
-                lint.add(row);
+    }
+
+    @NotNull
+    private static LintRow ruleErrorRow(@NotNull PgDbaLocalStore.LintRule rule, @NotNull String error) {
+        LintRow row = new LintRow();
+        row.severity = PgDbaLocalStore.normalizeLintSeverity(rule.severity);
+        row.title = "Lint 기준 실행 실패 — " + rule.name;
+        row.object = "-";
+        row.detail = "기준을 실행하지 못했습니다: " + error;
+        row.remedy = "";
+        row.ruleId = rule.id;
+        row.ruleName = rule.name;
+        row.ruleDescription = rule.description;
+        row.ruleSql = rule.sql;
+        return row;
+    }
+
+    private static void appendLintRows(@NotNull PgDbaLocalStore.LintRule rule, @NotNull PgDbaQueryService.Table table, @NotNull List<LintRow> lint) {
+        List<String> columns = table.getColumns();
+        int idxTarget = columnIndexIgnoreCase(columns, "target");
+        int idxDetail = columnIndexIgnoreCase(columns, "detail");
+        int idxRemedy = columnIndexIgnoreCase(columns, "remedy");
+        int idxSeverity = columnIndexIgnoreCase(columns, "severity");
+        boolean named = idxTarget >= 0 || idxDetail >= 0 || idxRemedy >= 0 || idxSeverity >= 0;
+        for (int r = 0; r < table.rowCount(); r++) {
+            String target;
+            String detail;
+            String remedy;
+            if (named) {
+                target = idxTarget >= 0 ? cellText(table.get(r, idxTarget)) : (columns.isEmpty() ? "" : cellText(table.get(r, 0)));
+                detail = idxDetail >= 0 ? cellText(table.get(r, idxDetail)) : "";
+                remedy = idxRemedy >= 0 ? cellText(table.get(r, idxRemedy)) : renderRemedy(rule.remedySql, table, r, columns, target);
+            } else {
+                target = columns.isEmpty() ? "" : cellText(table.get(r, 0));
+                detail = columns.size() >= 2 ? cellText(table.get(r, 1)) : "";
+                String third = columns.size() >= 3 ? cellText(table.get(r, 2)) : "";
+                remedy = !third.isEmpty() ? third : renderRemedy(rule.remedySql, table, r, columns, target);
             }
-        } catch (Exception e) {
-            log.debug("lint extension version query failed: " + e.getMessage());
-        }
-        // 5. autovacuum off per table
-        try {
-            PgDbaQueryService.Table t = session.query(
-                "SELECT n.nspname AS schema_name, c.relname AS table_name\n"
-                    + "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n"
-                    + "WHERE c.relkind IN ('r', 'm') AND 'autovacuum_enabled=false' = ANY(coalesce(c.reloptions, '{}'::text[]))\n"
-                    + "  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast'\n"
-                    + "ORDER BY 1, 2 LIMIT 200",
-                timeoutMs);
-            for (int r = 0; r < t.rowCount(); r++) {
-                LintRow row = new LintRow();
-                String schema = t.getString(r, "schema_name");
-                String table = t.getString(r, "table_name");
-                row.severity = "WARN";
-                row.title = "테이블 autovacuum 비활성 (reloptions)";
-                row.object = schema + "." + table;
-                row.detail = "autovacuum_enabled=false — dead 튜플 누적과 XID wraparound 위험이 커집니다.";
-                row.remedy = "ALTER TABLE " + PgDbaSql.qualified(schema, table) + " RESET (autovacuum_enabled);";
-                lint.add(row);
-            }
-        } catch (Exception e) {
-            log.debug("lint autovacuum query failed: " + e.getMessage());
-        }
-        // 6. Tables without PK / replica identity
-        try {
-            PgDbaQueryService.Table t = session.query(
-                "SELECT n.nspname AS schema_name, c.relname AS table_name, c.relreplident::text AS replident\n"
-                    + "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n"
-                    + "WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast'\n"
-                    + "  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint con WHERE con.conrelid = c.oid AND con.contype = 'p')\n"
-                    + "  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index x WHERE x.indrelid = c.oid AND x.indisreplident)\n"
-                    + "  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')\n"
-                    + "ORDER BY 1, 2 LIMIT 200",
-                timeoutMs);
-            for (int r = 0; r < t.rowCount(); r++) {
-                LintRow row = new LintRow();
-                String schema = t.getString(r, "schema_name");
-                String table = t.getString(r, "table_name");
-                row.severity = "WARN";
-                row.title = "PK·replica identity 없는 테이블";
-                row.object = schema + "." + table + " (relreplident=" + t.getString(r, "replident") + ")";
-                row.detail = "Blue/Green·논리 복제에서 PK 없는 테이블은 UPDATE/DELETE가 복제되지 않으며, RDS B/G 생성 전 전 테이블 PK가 필요합니다.";
-                row.remedy = "-- PK 후보 컬럼 확인 후: ALTER TABLE " + PgDbaSql.qualified(schema, table)
-                    + " ADD CONSTRAINT " + PgDbaSql.quoteIdent(table + "_pk") + " PRIMARY KEY (<컬럼>);\n-- 또는 REPLICA IDENTITY FULL 설정(성능 주의): ALTER TABLE "
-                    + PgDbaSql.qualified(schema, table) + " REPLICA IDENTITY FULL;";
-                lint.add(row);
-            }
-        } catch (Exception e) {
-            log.debug("lint no-pk query failed: " + e.getMessage());
-        }
-        // 7. password_encryption & SSL
-        try {
-            PgDbaQueryService.Table t = session.query(
-                "SELECT (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'password_encryption') AS pw_enc,\n"
-                    + "       (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'rds.force_ssl') AS force_ssl",
-                timeoutMs);
-            if (t.rowCount() > 0) {
-                String pwEnc = t.getStringOrNull(0, "pw_enc");
-                if (pwEnc != null && !"scram-sha-256".equalsIgnoreCase(pwEnc)) {
-                    LintRow row = new LintRow();
-                    row.severity = "INFO";
-                    row.title = "password_encryption 이 scram-sha-256 이 아님";
-                    row.object = "password_encryption=" + pwEnc;
-                    row.detail = "새 비밀번호 해시가 약한 방식(md5)으로 저장될 수 있습니다.";
-                    row.remedy = "-- 파라미터 그룹(RDS/Aurora)에서 password_encryption = scram-sha-256 으로 변경 후, 기존 사용자 비밀번호 재설정 필요";
-                    lint.add(row);
-                }
-                String forceSsl = t.getStringOrNull(0, "force_ssl");
-                if (forceSsl != null && ("0".equals(forceSsl) || "off".equalsIgnoreCase(forceSsl))) {
-                    LintRow row = new LintRow();
-                    row.severity = "INFO";
-                    row.title = "rds.force_ssl 비활성";
-                    row.object = "rds.force_ssl=" + forceSsl;
-                    row.detail = "SSL 강제가 꺼져 있어 평문 연결이 가능합니다.";
-                    row.remedy = "-- RDS/Aurora 파라미터 그룹에서 rds.force_ssl = 1 로 설정 (재부팅/재시작 반영 확인)";
-                    lint.add(row);
+            String severity = PgDbaLocalStore.normalizeLintSeverity(rule.severity);
+            if (idxSeverity >= 0) {
+                String rowSeverity = cellText(table.get(r, idxSeverity)).trim();
+                if (!rowSeverity.isEmpty()) {
+                    severity = PgDbaLocalStore.normalizeLintSeverity(rowSeverity);
                 }
             }
-        } catch (Exception e) {
-            log.debug("lint setting check failed: " + e.getMessage());
+            LintRow row = new LintRow();
+            row.severity = severity;
+            row.title = rule.name;
+            row.object = target;
+            row.detail = detail;
+            row.remedy = remedy;
+            row.ruleId = rule.id;
+            row.ruleName = rule.name;
+            row.ruleDescription = rule.description;
+            row.ruleSql = rule.sql;
+            lint.add(row);
+        }
+    }
+
+    private static int columnIndexIgnoreCase(@NotNull List<String> columns, @NotNull String name) {
+        for (int i = 0; i < columns.size(); i++) {
+            String column = columns.get(i);
+            if (column != null && column.equalsIgnoreCase(name)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    @NotNull
+    private static String cellText(@Nullable Object value) {
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    /**
+     * Fills the remedy SQL template placeholders such as {@code {fn_sig}} or {@code {target}} with row values.
+     */
+    @NotNull
+    private static String renderRemedy(
+        @Nullable String template,
+        @NotNull PgDbaQueryService.Table table,
+        int row,
+        @NotNull List<String> columns,
+        @NotNull String target
+    ) {
+        if (template == null || template.isEmpty()) {
+            return "";
+        }
+        Map<String, String> values = new HashMap<>();
+        for (String column : columns) {
+            if (column != null) {
+                values.put(column.toLowerCase(Locale.ROOT), cellText(table.get(row, column)));
+            }
+        }
+        values.putIfAbsent("target", target);
+        Matcher matcher = LINT_PLACEHOLDER_PATTERN.matcher(template);
+        StringBuilder out = new StringBuilder();
+        int last = 0;
+        while (matcher.find()) {
+            out.append(template, last, matcher.start());
+            String key = matcher.group(1).toLowerCase(Locale.ROOT);
+            String value = values.get(key);
+            out.append(value != null ? value : matcher.group(0));
+            last = matcher.end();
+        }
+        out.append(template, last, template.length());
+        return out.toString();
+    }
+
+    private void openLintRulesDialog() {
+        PgDbaDialogs.LintRulesDialog dialog = new PgDbaDialogs.LintRulesDialog(root.getShell());
+        dialog.open();
+        if (dialog.isChanged()) {
+            setStatus("보안 Lint 기준이 변경되었습니다 — 변경된 기준으로 다시 점검합니다.", false);
+            reload(true);
         }
     }
 
@@ -713,6 +702,12 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         populateTableGrid();
         populateFuncGrid();
         populateLintGrid();
+        if (lintHintLabel != null && !lintHintLabel.isDisposed()) {
+            String summary = lintRuleSummary;
+            lintHintLabel.setText(summary == null || summary.isEmpty()
+                ? "보안 Lint 기준 목록은 [불러오기 / 새로고침] 또는 [보안 Lint 점검]을 누르면 불러옵니다."
+                : summary);
+        }
         autoCaptureButton.setSelection(config != null && config.autoCaptureDaily);
         setStatus("스냅샷 " + snapshots.size() + "개 · 미사용 테이블 후보 "
             + countCandidates(tableGrades) + " · 미사용 함수 후보 " + countCandidatesFunc(funcGrades)
@@ -726,6 +721,8 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
             comparison = new PgDbaSnapshot.Comparison();
             snapshots = new ArrayList<>();
             lintRows = new ArrayList<>();
+            lintRules = new ArrayList<>();
+            lintRuleSummary = "";
             tableGrades.clear();
             funcGrades.clear();
             visibleTableGrades.clear();
@@ -760,6 +757,9 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         }
         if (lintDetailText != null && !lintDetailText.isDisposed()) {
             lintDetailText.setText("");
+        }
+        if (lintHintLabel != null && !lintHintLabel.isDisposed()) {
+            lintHintLabel.setText("보안 Lint 기준 목록은 [불러오기 / 새로고침] 또는 [보안 Lint 점검]을 누르면 불러옵니다.");
         }
         updateTableButtons();
         updateFuncButtons();
@@ -1006,7 +1006,24 @@ public class PgDbaAuditTab extends PgDbaAbstractTab {
         if (!(data instanceof LintRow row)) {
             return;
         }
-        lintDetailText.setText("[" + row.severity + "] " + row.title + "\n객체: " + row.object + "\n" + row.detail + "\n\n" + row.remedy);
+        StringBuilder text = new StringBuilder();
+        text.append("[").append(row.severity).append("] ").append(row.title).append("\n");
+        text.append("판정 기준: ").append(row.ruleName == null || row.ruleName.isEmpty() ? "(알 수 없음)" : row.ruleName)
+            .append(" (").append(row.ruleId).append(")");
+        if (row.ruleDescription != null && !row.ruleDescription.isEmpty()) {
+            text.append("\n기준 설명: ").append(row.ruleDescription);
+        }
+        text.append("\n객체: ").append(row.object);
+        if (row.detail != null && !row.detail.isEmpty()) {
+            text.append("\n상세: ").append(row.detail);
+        }
+        if (row.remedy != null && !row.remedy.isEmpty()) {
+            text.append("\n\n조치 SQL:\n").append(row.remedy);
+        }
+        if (row.ruleSql != null && !row.ruleSql.isEmpty()) {
+            text.append("\n\n── 실제 실행된 SELECT 쿼리 ──\n").append(row.ruleSql);
+        }
+        lintDetailText.setText(text.toString());
     }
 
     private void copyLintRemedy() {

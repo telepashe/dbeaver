@@ -108,6 +108,10 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
         public double dbHitRatioPct = -1;
         public boolean pgBuffercacheInstalled;
         public boolean pgPrewarmInstalled;
+        /** Schema where the pg_buffercache extension is installed (detected from pg_extension / pg_namespace). */
+        public String pgBuffercacheSchema = "";
+        /** Schema where the pg_prewarm extension is installed. */
+        public String pgPrewarmSchema = "";
         public List<RelationCacheEntry> relations = new ArrayList<>();
     }
 
@@ -117,6 +121,8 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
     private volatile String infoText = "";
     private volatile boolean hasBuffercache;
     private volatile boolean hasPrewarm;
+    private volatile String buffercacheSchema = "";
+    private volatile String prewarmSchema = "";
     private BufferCacheSnapshot displayedSnapshot;
     private final List<Path> snapshotFiles = new ArrayList<>();
     private boolean updatingSnapshotCombo;
@@ -461,9 +467,12 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
             bufferSummaryLabel.setText("pg_buffercache 확장이 설치되어 있지 않아 점유 현황이 없습니다 — SQL 에디터에서 CREATE EXTENSION pg_buffercache; 를 실행한 뒤 다시 조회하세요.");
             return;
         }
+        String bcSchema = snap.pgBuffercacheSchema == null ? "" : snap.pgBuffercacheSchema.trim();
         bufferSummaryLabel.setText("공유 버퍼 전체 " + PgDbaSql.number(snap.totalBuffers) + "개 블록 (block " + snap.blockSize + " B, shared_buffers="
             + snap.sharedBuffers + ") · 현재 DB " + PgDbaSql.number(snap.dbBuffers) + "개 블록 (" + PgDbaSql.bytes(snap.dbBuffers * Math.max(1, snap.blockSize))
-            + ") · 상위 " + snap.relations.size() + "개 릴레이션 · 스냅샷 시각 " + formatStamp(snap.capturedAt));
+            + ") · 상위 " + snap.relations.size() + "개 릴레이션"
+            + (bcSchema.isEmpty() ? "" : " · pg_buffercache 스키마 " + bcSchema)
+            + " · 스냅샷 시각 " + formatStamp(snap.capturedAt));
     }
 
     private void updateSnapshotInfo() {
@@ -498,7 +507,9 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
             return;
         }
         if (hasPrewarm) {
-            prewarmStatusLabel.setText("pg_prewarm 확장: 설치됨 — 아래 SQL을 복사하거나 SQL 에디터로 열어 직접 실행하세요 (대시보드에서는 실행하지 않습니다).");
+            String schema = prewarmSchema == null ? "" : prewarmSchema.trim();
+            prewarmStatusLabel.setText("pg_prewarm 확장: 설치됨" + (schema.isEmpty() ? "" : " (스키마 " + schema + ")")
+                + " — 아래 SQL을 복사하거나 SQL 에디터로 열어 직접 실행하세요 (대시보드에서는 실행하지 않습니다).");
         } else {
             prewarmStatusLabel.setText("pg_prewarm 확장: 미설치 — SQL 에디터에서 CREATE EXTENSION IF NOT EXISTS pg_prewarm; 를 먼저 실행한 뒤 워밍 SQL을 실행하세요.");
         }
@@ -517,19 +528,28 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
     }
 
     @NotNull
-    private static String buildPrewarmSql(@NotNull BufferCacheSnapshot snap) {
+    private String buildPrewarmSql(@NotNull BufferCacheSnapshot snap) {
+        String prewarmSchemaName = snap.pgPrewarmSchema == null ? "" : snap.pgPrewarmSchema.trim();
+        if (prewarmSchemaName.isEmpty() && prewarmSchema != null) {
+            prewarmSchemaName = prewarmSchema.trim();
+        }
+        String functionRef = prewarmSchemaName.isEmpty() ? "pg_prewarm" : PgDbaSql.quoteIdent(prewarmSchemaName) + ".pg_prewarm";
         StringBuilder sql = new StringBuilder();
         sql.append("-- pg_prewarm 캐시 워밍 SQL — 자동 실행하지 않았습니다. 업그레이드(승격) 후 SQL 에디터에서 검토한 뒤 직접 실행하세요.\n");
         sql.append("-- 스냅샷: ").append(formatStamp(snap.capturedAt)).append(" · DB ").append(snap.database)
             .append(" · 릴레이션 ").append(snap.relations.size()).append("개\n");
-        sql.append("-- pg_prewarm 확장이 없으면 먼저: CREATE EXTENSION IF NOT EXISTS pg_prewarm;\n");
+        if (!prewarmSchemaName.isEmpty()) {
+            sql.append("-- pg_prewarm 설치 스키마: ").append(prewarmSchemaName).append(" → ").append(functionRef).append("(...) 로 호출\n");
+        } else {
+            sql.append("-- pg_prewarm 확장이 설치되어 있지 않습니다(또는 설치 스키마를 알 수 없음) — 먼저 SQL 에디터에서: CREATE EXTENSION IF NOT EXISTS pg_prewarm;\n");
+        }
         sql.append("-- pg_prewarm 은 shared buffer 에 블록을 적재합니다. 전체를 한 번에 실행하면 I/O 부하가 크므로 시간을 두고 나눠 실행하세요.\n\n");
         int count = 0;
         for (RelationCacheEntry entry : snap.relations) {
             if (entry == null || entry.schema == null || entry.schema.isEmpty() || entry.relation == null || entry.relation.isEmpty()) {
                 continue;
             }
-            sql.append("SELECT pg_catalog.pg_prewarm(").append(PgDbaSql.quoteLiteral(entry.qualifiedName()))
+            sql.append("SELECT ").append(functionRef).append("(").append(PgDbaSql.quoteLiteral(entry.qualifiedName()))
                 .append("::regclass, 'buffer');\n");
             count++;
             if (count >= 300) {
@@ -561,27 +581,52 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
         snap.serverVersion = info.serverVersion;
         snap.userName = info.userName;
         snap.roleLabel = info.getRoleLabel();
+        String buffercacheSchemaName = "";
+        String prewarmSchemaName = "";
         boolean buffercache = false;
         boolean prewarm = false;
 
         try (PgDbaQueryService.DbSession session = PgDbaQueryService.open(monitor, target.database, "버퍼 캐시")) {
-            // extensions & buffer settings
+            // extension installation schemas — extensions are usually installed in public, not pg_catalog
             try {
                 PgDbaQueryService.Table ext = session.query(
-                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'pg_buffercache') AS has_buffercache,\n"
-                        + "       EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'pg_prewarm') AS has_prewarm,\n"
-                        + "       current_setting('block_size')::bigint AS block_size,\n"
-                        + "       current_setting('shared_buffers') AS shared_buffers",
+                    "SELECT e.extname, n.nspname\n"
+                        + "FROM pg_catalog.pg_extension e\n"
+                        + "JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace\n"
+                        + "WHERE e.extname IN ('pg_buffercache', 'pg_prewarm')",
                     PgDbaConstants.SHORT_QUERY_TIMEOUT_MS);
-                if (ext.rowCount() > 0) {
-                    buffercache = ext.getBoolean(0, "has_buffercache");
-                    prewarm = ext.getBoolean(0, "has_prewarm");
-                    long blockSize = ext.getLong(0, "block_size");
-                    snap.blockSize = blockSize > 0 ? blockSize : 8192;
-                    snap.sharedBuffers = ext.getString(0, "shared_buffers");
+                for (int r = 0; r < ext.rowCount(); r++) {
+                    String extname = ext.getString(r, "extname");
+                    String nspname = ext.getString(r, "nspname");
+                    if ("pg_buffercache".equals(extname)) {
+                        buffercacheSchemaName = nspname;
+                    } else if ("pg_prewarm".equals(extname)) {
+                        prewarmSchemaName = nspname;
+                    }
                 }
             } catch (Exception e) {
-                summary.append("확장·버퍼 설정 조회 실패: ").append(e.getMessage()).append("\n");
+                summary.append("확장 설치 스키마 조회 실패: ").append(e.getMessage()).append("\n");
+            }
+            boolean buffercacheInstalled = buffercacheSchemaName != null && !buffercacheSchemaName.isEmpty();
+            boolean prewarmInstalled = prewarmSchemaName != null && !prewarmSchemaName.isEmpty();
+            buffercache = buffercacheInstalled;
+            prewarm = prewarmInstalled;
+            snap.pgBuffercacheSchema = buffercacheSchemaName == null ? "" : buffercacheSchemaName;
+            snap.pgPrewarmSchema = prewarmSchemaName == null ? "" : prewarmSchemaName;
+
+            // buffer settings
+            try {
+                PgDbaQueryService.Table settings = session.query(
+                    "SELECT current_setting('block_size')::bigint AS block_size,\n"
+                        + "       current_setting('shared_buffers') AS shared_buffers",
+                    PgDbaConstants.SHORT_QUERY_TIMEOUT_MS);
+                if (settings.rowCount() > 0) {
+                    long blockSize = settings.getLong(0, "block_size");
+                    snap.blockSize = blockSize > 0 ? blockSize : 8192;
+                    snap.sharedBuffers = settings.getString(0, "shared_buffers");
+                }
+            } catch (Exception e) {
+                summary.append("버퍼 설정 조회 실패: ").append(e.getMessage()).append("\n");
             }
             snap.pgBuffercacheInstalled = buffercache;
             snap.pgPrewarmInstalled = prewarm;
@@ -662,7 +707,7 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
                     PgDbaQueryService.Table total = session.query(
                         "SELECT count(*) AS total_buffers,\n"
                             + "       count(*) FILTER (WHERE reldatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))) AS db_buffers\n"
-                            + "FROM pg_catalog.pg_buffercache",
+                            + "FROM " + PgDbaSql.quoteIdent(buffercacheSchemaName) + ".pg_buffercache",
                         timeoutMs);
                     if (total.rowCount() > 0) {
                         snap.totalBuffers = total.getLong(0, "total_buffers");
@@ -675,7 +720,7 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
                     PgDbaQueryService.Table rels = session.query(
                         "SELECT n.nspname AS schema_name, c.relname AS relation_name, c.relkind::text AS relkind,\n"
                             + "       count(*) AS buffers\n"
-                            + "FROM pg_catalog.pg_buffercache b\n"
+                            + "FROM " + PgDbaSql.quoteIdent(buffercacheSchemaName) + ".pg_buffercache b\n"
                             + "JOIN pg_catalog.pg_class c ON b.relfilenode = pg_catalog.pg_relation_filenode(c.oid)\n"
                             + "  AND b.reldatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))\n"
                             + "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n"
@@ -697,7 +742,7 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
                         entry.pct = dbBuffers > 0 ? 100.0 * entry.buffers / dbBuffers : 0;
                         cacheRelations.add(entry);
                     }
-                    summary.append("pg_buffercache: 공유 버퍼 ").append(PgDbaSql.number(snap.totalBuffers))
+                    summary.append("pg_buffercache (스키마 ").append(buffercacheSchemaName).append("): 공유 버퍼 ").append(PgDbaSql.number(snap.totalBuffers))
                         .append("개 중 현재 DB ").append(PgDbaSql.number(dbBuffers)).append("개 · 상위 릴레이션 ")
                         .append(cacheRelations.size()).append("개\n");
                 } catch (Exception e) {
@@ -718,6 +763,8 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
             this.loadedRelations = cacheRelations;
             this.hasBuffercache = buffercache;
             this.hasPrewarm = prewarm;
+            this.buffercacheSchema = buffercacheSchemaName;
+            this.prewarmSchema = prewarmSchemaName;
             this.infoText = summary.toString().trim();
         }
     }
@@ -742,7 +789,10 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
         updatePrewarmStatus();
         updateSnapshotInfo();
         updateWarmSql();
-        setStatus((hasBuffercache ? "pg_buffercache 릴레이션 " + loadedRelations.size() + "개" : "pg_buffercache 확장 미설치")
+        setStatus((hasBuffercache
+            ? "pg_buffercache" + (buffercacheSchema == null || buffercacheSchema.isEmpty() ? "" : " (스키마 " + buffercacheSchema + ")")
+                + " 릴레이션 " + loadedRelations.size() + "개"
+            : "pg_buffercache 확장 미설치")
             + " · 테이블 히트율 " + loadedHitRows.size() + "개 · 갱신 " + PgDbaSql.nowText(), false);
     }
 
@@ -755,6 +805,8 @@ public class PgDbaBufferCacheTab extends PgDbaAbstractTab {
             this.infoText = "";
             this.hasBuffercache = false;
             this.hasPrewarm = false;
+            this.buffercacheSchema = "";
+            this.prewarmSchema = "";
         }
         displayedSnapshot = null;
         snapshotFiles.clear();

@@ -19,6 +19,7 @@ package org.jkiss.dbeaver.ext.postgresql.ui.pgdba;
 import org.eclipse.jface.dialogs.IDialogConstants;
 import org.eclipse.jface.dialogs.MessageDialog;
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.custom.SashForm;
 import org.eclipse.swt.dnd.TextTransfer;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.layout.GridData;
@@ -26,9 +27,12 @@ import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Composite;
+import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Label;
 import org.eclipse.swt.widgets.Shell;
 import org.eclipse.swt.widgets.Spinner;
+import org.eclipse.swt.widgets.Table;
+import org.eclipse.swt.widgets.TableItem;
 import org.eclipse.swt.widgets.Text;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
@@ -37,7 +41,9 @@ import org.jkiss.dbeaver.ui.UIUtils;
 import org.jkiss.dbeaver.ui.dialogs.BaseDialog;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * Small reusable dialogs of the PG DBA tools.
@@ -470,6 +476,478 @@ public final class PgDbaDialogs {
             sqlTemplateText.setText(config.sqlTemplate == null ? PgDbaLocalStore.DEFAULT_SQL_TEMPLATE : config.sqlTemplate);
             sqlTemplateText.setToolTipText("계정 발급 SQL 전체 템플릿입니다. 미리보기·복사·SQL 에디터로 열기 전에 위 치환자가 실제 값(따옴표 처리 포함)으로 바뀝니다.");
             return area;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Security Lint rules dialog (Audit tab button: 기준 · SQL 보기 / 편집)
+    // ------------------------------------------------------------------
+
+    /**
+     * Lists every Security Lint rule (built-in and user-added) with its enabled check, severity and name, and lets the
+     * user inspect/edit the description, the read-only SELECT query and the remedy SQL template. Rules are stored
+     * in {@code <workspace>/.dbeaver-pg-lite/security-lint-rules.json}.
+     */
+    public static class LintRulesDialog extends BaseDialog {
+
+        private static final String[] SEVERITY_VALUES = {
+            PgDbaLocalStore.LINT_SEVERITY_HIGH,
+            PgDbaLocalStore.LINT_SEVERITY_WARN,
+            PgDbaLocalStore.LINT_SEVERITY_INFO
+        };
+        private static final String[] SEVERITY_LABELS = {
+            "HIGH — 높음 (위험)",
+            "WARN — 주의",
+            "INFO — 참고"
+        };
+        private static final String DEFAULT_LINT_SQL_TEMPLATE =
+            "SELECT n.nspname || '.' || c.relname AS target,\n"
+                + "       '점검 사유를 적어 주세요' AS detail,\n"
+                + "       format('%I.%I', n.nspname, c.relname) AS table_ident\n"
+                + "FROM pg_catalog.pg_class c\n"
+                + "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n"
+                + "WHERE c.relkind = 'r'\n"
+                + "  AND n.nspname NOT IN ('pg_catalog', 'information_schema')\n"
+                + "  AND false   -- 실제 점검 조건으로 바꾸세요 (지금은 아무것도 검출하지 않음)\n"
+                + "LIMIT 200";
+
+        private final List<PgDbaLocalStore.LintRule> rules;
+        private boolean changed;
+        private int selectedIndex = -1;
+        private boolean loadingFields;
+
+        private Table ruleTable;
+        private Button enabledCheck;
+        private Text nameText;
+        private Combo severityCombo;
+        private Text descText;
+        private Text sqlText;
+        private Text remedyText;
+        private Label metaLabel;
+        private Label dialogStatusLabel;
+        private Button saveButton;
+        private Button deleteButton;
+
+        public LintRulesDialog(@Nullable Shell parentShell) {
+            super(parentShell, "보안 Lint 기준 · 실행 SQL 보기 / 편집", null);
+            this.rules = new ArrayList<>(PgDbaLocalStore.loadLintRules());
+        }
+
+        public boolean isChanged() {
+            return changed;
+        }
+
+        @Override
+        protected Point getInitialSize() {
+            Point size = super.getInitialSize();
+            return new Point(Math.max(size.x, 1060), Math.max(size.y, 820));
+        }
+
+        @Override
+        protected void createButtonsForButtonBar(@NotNull Composite parent) {
+            createButton(parent, IDialogConstants.CLOSE_ID, IDialogConstants.CLOSE_LABEL, false);
+        }
+
+        @Override
+        protected void buttonPressed(int buttonId) {
+            if (buttonId == IDialogConstants.CLOSE_ID) {
+                close();
+                return;
+            }
+            super.buttonPressed(buttonId);
+        }
+
+        @Override
+        @NotNull
+        protected Composite createDialogArea(@NotNull Composite parent) {
+            Composite area = super.createDialogArea(parent);
+            GridData data = new GridData(GridData.FILL_BOTH);
+            data.widthHint = 1000;
+            data.heightHint = 740;
+            area.setLayoutData(data);
+            GridLayout areaLayout = new GridLayout(1, false);
+            areaLayout.marginHeight = 4;
+            area.setLayout(areaLayout);
+
+            Label info = new Label(area, SWT.WRAP);
+            GridData infoData = new GridData(GridData.FILL_HORIZONTAL);
+            infoData.widthHint = 960;
+            info.setLayoutData(infoData);
+            info.setText("저장 위치: " + PgDbaLocalStore.lintRulesFile()
+                + "\n[보안 Lint 점검]은 여기서 켜 둔 기준만 순서대로 실행합니다. 실행 쿼리는 읽기 전용 SELECT(또는 WITH ... SELECT) 한 문장만 허용합니다."
+                + "\n결과 컬럼 규칙: target(대상 객체) · detail(상세) · remedy(조치 SQL — 없으면 아래 조치 SQL 템플릿 사용) · severity(행별 등급 HIGH/WARN/INFO 덮어쓰기, 선택)."
+                + "\n지정된 컬럼 이름이 하나도 없으면 1~3번째 컬럼을 target · detail · remedy 순서로 매핑합니다. 조치 SQL 템플릿의 {컬럼명}은 행 값으로 치환됩니다 (예: {fn_sig}).");
+
+            SashForm sash = new SashForm(area, SWT.VERTICAL);
+            sash.setLayoutData(new GridData(GridData.FILL_BOTH));
+
+            ruleTable = new Table(sash, SWT.SINGLE | SWT.FULL_SELECTION | SWT.CHECK | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
+            ruleTable.setHeaderVisible(true);
+            ruleTable.setLinesVisible(true);
+            String[] columns = {"사용", "등급", "기준 이름", "구분"};
+            int[] widths = {70, 80, 640, 100};
+            for (int i = 0; i < columns.length; i++) {
+                UIUtils.createTableColumn(ruleTable, SWT.LEFT, columns[i]).setWidth(widths[i]);
+            }
+            ruleTable.addListener(SWT.Selection, e -> onTableEvent(e));
+
+            Composite editor = new Composite(sash, SWT.NONE);
+            GridLayout layout = new GridLayout(2, false);
+            layout.marginWidth = 0;
+            layout.marginHeight = 4;
+            layout.verticalSpacing = 4;
+            editor.setLayout(layout);
+
+            Composite buttonRow = new Composite(editor, SWT.NONE);
+            GridData buttonRowData = new GridData(GridData.FILL_HORIZONTAL);
+            buttonRowData.horizontalSpan = 2;
+            buttonRow.setLayoutData(buttonRowData);
+            GridLayout buttonRowLayout = new GridLayout(4, false);
+            buttonRowLayout.marginWidth = 0;
+            buttonRowLayout.marginHeight = 0;
+            buttonRow.setLayout(buttonRowLayout);
+
+            Button addButton = new Button(buttonRow, SWT.PUSH);
+            addButton.setText("새 기준 추가");
+            addButton.setToolTipText("사용자 기준을 새로 만들어 로컬 JSON에 저장합니다. 이름·설명·실행 쿼리를 고친 뒤 [수정 저장]을 누르세요.");
+            addButton.addListener(SWT.Selection, e -> addRule());
+
+            saveButton = new Button(buttonRow, SWT.PUSH);
+            saveButton.setText("수정 저장");
+            saveButton.setToolTipText("선택한 기준의 이름·등급·설명·실행 쿼리·조치 SQL 템플릿을 검증한 뒤 로컬 JSON에 저장합니다.");
+            saveButton.addListener(SWT.Selection, e -> applyAndSaveSelected());
+
+            deleteButton = new Button(buttonRow, SWT.PUSH);
+            deleteButton.setText("삭제");
+            deleteButton.setToolTipText("직접 추가한 사용자 기준만 삭제할 수 있습니다. 내장 기준은 삭제 대신 [사용] 체크를 끄세요.");
+            deleteButton.addListener(SWT.Selection, e -> deleteSelected());
+
+            Button resetButton = new Button(buttonRow, SWT.PUSH);
+            resetButton.setText("기본값 복원");
+            resetButton.setToolTipText("내장 기준의 이름·등급·설명·실행 쿼리·조치 SQL 템플릿·켬 상태를 기본값으로 되돌립니다 (직접 추가한 사용자 기준은 유지).");
+            resetButton.addListener(SWT.Selection, e -> resetBuiltIns());
+
+            metaLabel = new Label(editor, SWT.NONE);
+            GridData metaData = new GridData(GridData.FILL_HORIZONTAL);
+            metaData.horizontalSpan = 2;
+            metaLabel.setLayoutData(metaData);
+            metaLabel.setText("");
+
+            enabledCheck = new Button(editor, SWT.CHECK);
+            enabledCheck.setText("이 기준을 [보안 Lint 점검]에서 사용 (켬)");
+            enabledCheck.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, true, false, 2, 1));
+            enabledCheck.addListener(SWT.Selection, e -> {
+                if (loadingFields) {
+                    return;
+                }
+                PgDbaLocalStore.LintRule rule = selectedRule();
+                if (rule == null) {
+                    return;
+                }
+                rule.enabled = enabledCheck.getSelection();
+                if (selectedIndex >= 0 && selectedIndex < ruleTable.getItemCount()) {
+                    TableItem item = ruleTable.getItem(selectedIndex);
+                    item.setChecked(rule.enabled);
+                    item.setText(0, rule.enabled ? "켬" : "끔");
+                }
+                saveRulesQuietly("기준 켬/끔을 저장했습니다: " + rule.name);
+            });
+
+            new Label(editor, SWT.NONE).setText("기준 이름");
+            nameText = new Text(editor, SWT.SINGLE | SWT.BORDER);
+            nameText.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+
+            new Label(editor, SWT.NONE).setText("등급");
+            severityCombo = new Combo(editor, SWT.READ_ONLY | SWT.DROP_DOWN);
+            severityCombo.setItems(SEVERITY_LABELS);
+            severityCombo.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false));
+
+            Label descLabel = new Label(editor, SWT.NONE);
+            descLabel.setText("기준 설명");
+            descLabel.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
+            descText = new Text(editor, SWT.MULTI | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
+            GridData descData = new GridData(GridData.FILL_HORIZONTAL);
+            descData.heightHint = 52;
+            descText.setLayoutData(descData);
+
+            Label sqlLabel = new Label(editor, SWT.NONE);
+            sqlLabel.setText("실행 쿼리\n(읽기 전용 SELECT)");
+            sqlLabel.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
+            sqlText = new Text(editor, SWT.MULTI | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
+            GridData sqlData = new GridData(GridData.FILL_BOTH);
+            sqlData.widthHint = 700;
+            sqlData.heightHint = 150;
+            sqlText.setLayoutData(sqlData);
+            UIUtils.applyMonospaceFont(sqlText);
+
+            Label remedyLabel = new Label(editor, SWT.NONE);
+            remedyLabel.setText("조치 SQL 템플릿\n({컬럼명} 치환)");
+            remedyLabel.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
+            remedyText = new Text(editor, SWT.MULTI | SWT.BORDER | SWT.V_SCROLL | SWT.H_SCROLL);
+            GridData remedyData = new GridData(GridData.FILL_HORIZONTAL);
+            remedyData.heightHint = 66;
+            remedyText.setLayoutData(remedyData);
+            UIUtils.applyMonospaceFont(remedyText);
+
+            dialogStatusLabel = new Label(editor, SWT.WRAP);
+            GridData statusData = new GridData(GridData.FILL_HORIZONTAL);
+            statusData.horizontalSpan = 2;
+            statusData.widthHint = 840;
+            dialogStatusLabel.setLayoutData(statusData);
+            dialogStatusLabel.setText("목록에서 기준을 선택하면 아래 칸에 설명·실행 쿼리·조치 SQL 템플릿이 표시됩니다. 고친 뒤 [수정 저장]을 누르세요.");
+
+            sash.setWeights(38, 62);
+            refreshTable(null);
+            return area;
+        }
+
+        @Nullable
+        private PgDbaLocalStore.LintRule selectedRule() {
+            if (selectedIndex < 0 || selectedIndex >= rules.size()) {
+                return null;
+            }
+            return rules.get(selectedIndex);
+        }
+
+        private boolean containsRuleId(@NotNull String id) {
+            for (PgDbaLocalStore.LintRule rule : rules) {
+                if (id.equals(rule.id)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void onTableEvent(@NotNull Event e) {
+            if (e.detail == SWT.CHECK && e.item instanceof TableItem item) {
+                if (item.getData() instanceof PgDbaLocalStore.LintRule rule) {
+                    rule.enabled = item.getChecked();
+                    item.setText(0, rule.enabled ? "켬" : "끔");
+                    int idx = rules.indexOf(rule);
+                    saveRulesQuietly("기준 켬/끔을 저장했습니다: " + rule.name);
+                    if (idx == selectedIndex) {
+                        loadingFields = true;
+                        enabledCheck.setSelection(rule.enabled);
+                        loadingFields = false;
+                    }
+                }
+                int sel = ruleTable.getSelectionIndex();
+                if (sel >= 0 && sel != selectedIndex) {
+                    loadFields(sel);
+                }
+                return;
+            }
+            int sel = ruleTable.getSelectionIndex();
+            if (sel >= 0 && sel != selectedIndex) {
+                loadFields(sel);
+            }
+        }
+
+        private void refreshTable(@Nullable String selectId) {
+            if (ruleTable == null || ruleTable.isDisposed()) {
+                return;
+            }
+            ruleTable.removeAll();
+            for (PgDbaLocalStore.LintRule rule : rules) {
+                TableItem item = new TableItem(ruleTable, SWT.NONE);
+                item.setText(0, rule.enabled ? "켬" : "끔");
+                item.setText(1, PgDbaLocalStore.normalizeLintSeverity(rule.severity));
+                item.setText(2, rule.name == null ? "" : rule.name);
+                item.setText(3, rule.builtIn ? "내장" : "사용자");
+                item.setChecked(rule.enabled);
+                item.setData(rule);
+            }
+            int selectIndex = -1;
+            if (selectId != null) {
+                for (int i = 0; i < rules.size(); i++) {
+                    if (rules.get(i).id.equals(selectId)) {
+                        selectIndex = i;
+                        break;
+                    }
+                }
+            }
+            if (selectIndex < 0 && !rules.isEmpty()) {
+                selectIndex = Math.min(Math.max(selectedIndex, 0), rules.size() - 1);
+            }
+            if (selectIndex >= 0) {
+                ruleTable.select(selectIndex);
+                loadFields(selectIndex);
+            } else {
+                selectedIndex = -1;
+                clearFields();
+            }
+        }
+
+        private void loadFields(int index) {
+            if (index < 0 || index >= rules.size()) {
+                selectedIndex = -1;
+                clearFields();
+                return;
+            }
+            selectedIndex = index;
+            PgDbaLocalStore.LintRule rule = rules.get(index);
+            loadingFields = true;
+            try {
+                enabledCheck.setSelection(rule.enabled);
+                nameText.setText(rule.name == null ? "" : rule.name);
+                selectSeverity(rule.severity);
+                descText.setText(rule.description == null ? "" : rule.description);
+                sqlText.setText(rule.sql == null ? "" : rule.sql);
+                remedyText.setText(rule.remedySql == null ? "" : rule.remedySql);
+                metaLabel.setText("id: " + rule.id + " · " + (rule.builtIn
+                    ? "내장 기준 (편집한 값은 이 PC 로컬 JSON에 저장)"
+                    : "사용자 추가 기준"));
+                saveButton.setEnabled(true);
+                deleteButton.setEnabled(!rule.builtIn);
+            } finally {
+                loadingFields = false;
+            }
+        }
+
+        private void clearFields() {
+            loadingFields = true;
+            try {
+                enabledCheck.setSelection(false);
+                nameText.setText("");
+                if (severityCombo.getItemCount() > 0) {
+                    severityCombo.deselectAll();
+                }
+                descText.setText("");
+                sqlText.setText("");
+                remedyText.setText("");
+                metaLabel.setText("선택된 기준이 없습니다.");
+                saveButton.setEnabled(false);
+                deleteButton.setEnabled(false);
+            } finally {
+                loadingFields = false;
+            }
+        }
+
+        private void selectSeverity(@Nullable String severity) {
+            String norm = PgDbaLocalStore.normalizeLintSeverity(severity);
+            int idx = 1;
+            for (int i = 0; i < SEVERITY_VALUES.length; i++) {
+                if (SEVERITY_VALUES[i].equals(norm)) {
+                    idx = i;
+                    break;
+                }
+            }
+            severityCombo.select(idx);
+        }
+
+        @NotNull
+        private String selectedSeverity() {
+            int idx = severityCombo.getSelectionIndex();
+            return idx < 0 || idx >= SEVERITY_VALUES.length ? PgDbaLocalStore.LINT_SEVERITY_WARN : SEVERITY_VALUES[idx];
+        }
+
+        private void applyAndSaveSelected() {
+            PgDbaLocalStore.LintRule rule = selectedRule();
+            if (rule == null) {
+                return;
+            }
+            String name = nameText.getText().trim();
+            if (name.isEmpty()) {
+                MessageDialog.openError(getShell(), "보안 Lint 기준", "기준 이름을 입력하세요.");
+                return;
+            }
+            String sql = sqlText.getText().trim();
+            String problem = PgDbaLocalStore.lintSqlProblem(sql);
+            if (problem != null) {
+                MessageDialog.openError(getShell(), "보안 Lint 기준", "실행 쿼리를 저장할 수 없습니다.\n" + problem);
+                return;
+            }
+            rule.name = name;
+            rule.severity = selectedSeverity();
+            rule.enabled = enabledCheck.getSelection();
+            rule.description = descText.getText().trim();
+            rule.sql = sql;
+            rule.remedySql = remedyText.getText().trim();
+            if (saveRulesQuietly("저장했습니다: " + rule.name)) {
+                refreshTable(rule.id);
+            }
+        }
+
+        private void addRule() {
+            PgDbaLocalStore.LintRule rule = new PgDbaLocalStore.LintRule();
+            String base = "custom-" + System.currentTimeMillis();
+            String id = base;
+            int suffix = 2;
+            while (containsRuleId(id)) {
+                id = base + "-" + suffix++;
+            }
+            rule.id = id;
+            rule.name = "새 사용자 기준";
+            rule.severity = PgDbaLocalStore.LINT_SEVERITY_WARN;
+            rule.enabled = true;
+            rule.description = "";
+            rule.sql = DEFAULT_LINT_SQL_TEMPLATE;
+            rule.remedySql = "";
+            rule.builtIn = false;
+            rules.add(rule);
+            selectedIndex = rules.size() - 1;
+            if (saveRulesQuietly("새 기준을 추가했습니다 — 이름·설명·실행 쿼리를 고치고 [수정 저장]을 누르세요.")) {
+                refreshTable(rule.id);
+                nameText.setFocus();
+                nameText.selectAll();
+            }
+        }
+
+        private void deleteSelected() {
+            PgDbaLocalStore.LintRule rule = selectedRule();
+            if (rule == null) {
+                return;
+            }
+            if (rule.builtIn) {
+                MessageDialog.openInformation(getShell(), "보안 Lint 기준 삭제",
+                    "내장 기준은 삭제할 수 없습니다. 사용하지 않으려면 [사용] 체크를 끄세요.");
+                return;
+            }
+            if (!MessageDialog.openConfirm(getShell(), "보안 Lint 기준 삭제",
+                "사용자 기준 '" + rule.name + "'을(를) 삭제할까요?\n삭제한 기준은 되돌릴 수 없습니다.")) {
+                return;
+            }
+            int idx = selectedIndex;
+            rules.remove(idx);
+            if (saveRulesQuietly("기준을 삭제했습니다: " + rule.name)) {
+                selectedIndex = Math.min(idx, rules.size() - 1);
+                refreshTable(null);
+            }
+        }
+
+        private void resetBuiltIns() {
+            if (!MessageDialog.openConfirm(getShell(), "보안 Lint 기준 기본값 복원",
+                "내장 기준의 이름·등급·설명·실행 쿼리·조치 SQL 템플릿·켬 상태를 기본값으로 되돌릴까요?\n직접 추가한 사용자 기준은 그대로 유지됩니다.")) {
+                return;
+            }
+            List<PgDbaLocalStore.LintRule> custom = new ArrayList<>();
+            for (PgDbaLocalStore.LintRule rule : rules) {
+                if (!rule.builtIn) {
+                    custom.add(rule);
+                }
+            }
+            rules.clear();
+            rules.addAll(PgDbaLocalStore.defaultLintRules());
+            rules.addAll(custom);
+            selectedIndex = 0;
+            if (saveRulesQuietly("내장 기준을 기본값으로 되돌렸습니다.")) {
+                refreshTable(null);
+            }
+        }
+
+        private boolean saveRulesQuietly(@NotNull String message) {
+            try {
+                PgDbaLocalStore.saveLintRules(rules);
+                changed = true;
+                if (dialogStatusLabel != null && !dialogStatusLabel.isDisposed()) {
+                    dialogStatusLabel.setText(message);
+                }
+                return true;
+            } catch (IOException e) {
+                log.error("Can't save PG DBA lint rules", e);
+                MessageDialog.openError(getShell(), "보안 Lint 기준", "보안 Lint 기준을 저장하지 못했습니다.\n" + e.getMessage());
+                return false;
+            }
         }
     }
 }
