@@ -18,17 +18,23 @@ package org.jkiss.dbeaver.ui.editors.sql;
 
 import org.eclipse.core.runtime.IStatus;
 import org.eclipse.core.runtime.Status;
+import org.eclipse.ui.IEditorPart;
+import org.eclipse.ui.IEditorReference;
+import org.eclipse.ui.IWorkbenchPage;
+import org.eclipse.ui.IWorkbenchWindow;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.model.DBPDataSourceContainer;
+import org.jkiss.dbeaver.model.DBPDataSource;
 import org.jkiss.dbeaver.model.DBPEvent;
 import org.jkiss.dbeaver.model.DBPRefreshableObject;
 import org.jkiss.dbeaver.model.DBUtils;
 import org.jkiss.dbeaver.model.exec.DBCExecutionContext;
 import org.jkiss.dbeaver.model.exec.DBCExecutionContextDefaults;
 import org.jkiss.dbeaver.model.navigator.DBNDatabaseNode;
+import org.jkiss.dbeaver.model.navigator.DBNEvent;
 import org.jkiss.dbeaver.model.navigator.DBNNode;
 import org.jkiss.dbeaver.model.navigator.DBNUtils;
 import org.jkiss.dbeaver.model.runtime.AbstractJob;
@@ -39,11 +45,14 @@ import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
 import org.jkiss.dbeaver.model.struct.rdb.DBSCatalog;
 import org.jkiss.dbeaver.model.struct.rdb.DBSSchema;
 import org.jkiss.dbeaver.runtime.DBWorkbench;
+import org.jkiss.dbeaver.ui.IRefreshablePart;
 import org.jkiss.dbeaver.ui.UIUtils;
+import org.jkiss.dbeaver.ui.editors.IDatabaseEditorInput;
 import org.jkiss.dbeaver.ui.editors.sql.internal.SQLEditorMessages;
 import org.jkiss.dbeaver.ui.navigator.actions.NavigatorHandlerRefresh;
 
 import java.lang.reflect.InvocationTargetException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -117,11 +126,15 @@ final class SQLMetadataRefreshCoordinator {
         }
         Map<DBNDatabaseNode, Set<RefreshTarget>> nodeTargets = new LinkedHashMap<>();
         Set<RefreshTarget> directlyRefreshedTargets = new LinkedHashSet<>();
+        List<DBSObject> resolvedTargets = new ArrayList<>();
         boolean directlyRefreshed = false;
         for (RefreshTarget target : refreshTargets) {
             DBSObject refreshTarget = resolveTarget(monitor, executionContext, target);
             if (refreshTarget == null) {
                 continue;
+            }
+            if (!containsIdentity(resolvedTargets, refreshTarget)) {
+                resolvedTargets.add(refreshTarget);
             }
             DBNDatabaseNode node = DBNUtils.getNodeByObject(monitor, refreshTarget, true);
             if (node == null || node.isDisposed()) {
@@ -160,6 +173,7 @@ final class SQLMetadataRefreshCoordinator {
                 } catch (DBException e) {
                     log.debug("Error updating execution context after metadata refresh", e);
                 }
+                refreshOpenEditors(refreshMonitor, resolvedTargets);
             }, userInitiated);
         }
         if (directlyRefreshed) {
@@ -169,7 +183,112 @@ final class SQLMetadataRefreshCoordinator {
                 dataSourceContainer,
                 DBPEvent.METADATA_REFRESH
             ));
+            refreshOpenEditors(monitor, resolvedTargets);
         }
+    }
+
+    /**
+     * Reloads objects that are open in entity editors and are affected by the metadata refresh, then re-renders
+     * those editors. On PostgreSQL GRANT/REVOKE/DDL, an already opened table or function editor holds a cached
+     * object instance, so it is reloaded in place before the editor parts refresh their content (permissions, DDL).
+     */
+    private static void refreshOpenEditors(@NotNull DBRProgressMonitor monitor, @NotNull List<DBSObject> targets) {
+        if (targets.isEmpty()) {
+            return;
+        }
+        for (DBSObject target : targets) {
+            if (target instanceof DBPDataSource) {
+                // A whole data source refresh already reloads its navigator nodes and open editors
+                return;
+            }
+        }
+        List<DBSObject> editorObjects = new ArrayList<>();
+        UIUtils.syncExec(() -> collectOpenEditorObjects(targets, editorObjects));
+        for (DBSObject editorObject : editorObjects) {
+            if (containsIdentity(targets, editorObject)) {
+                continue;
+            }
+            if (editorObject instanceof DBPRefreshableObject refreshableObject && editorObject.isPersisted()) {
+                try {
+                    refreshableObject.refreshObject(monitor);
+                } catch (DBException | RuntimeException e) {
+                    log.debug("Error reloading object of the open editor '" + editorObject.getName() + "'", e);
+                }
+            }
+        }
+        UIUtils.asyncExec(() -> refreshOpenEditorParts(targets));
+    }
+
+    private static void collectOpenEditorObjects(@NotNull List<DBSObject> targets, @NotNull List<DBSObject> result) {
+        IWorkbenchWindow window = UIUtils.getActiveWorkbenchWindow();
+        if (window == null) {
+            return;
+        }
+        for (IWorkbenchPage page : window.getPages()) {
+            if (page == null) {
+                continue;
+            }
+            for (IEditorReference ref : page.getEditorReferences()) {
+                IEditorPart editor = ref.getEditor(false);
+                if (editor == null || !(editor.getEditorInput() instanceof IDatabaseEditorInput input)) {
+                    continue;
+                }
+                DBSObject editorObject = input.getDatabaseObject();
+                if (editorObject != null && isAffectedObject(editorObject, targets) && !containsIdentity(result, editorObject)) {
+                    result.add(editorObject);
+                }
+            }
+        }
+    }
+
+    private static void refreshOpenEditorParts(@NotNull List<DBSObject> targets) {
+        IWorkbenchWindow window = UIUtils.getActiveWorkbenchWindow();
+        if (window == null) {
+            return;
+        }
+        for (IWorkbenchPage page : window.getPages()) {
+            if (page == null) {
+                continue;
+            }
+            for (IEditorReference ref : page.getEditorReferences()) {
+                IEditorPart editor = ref.getEditor(false);
+                if (!(editor instanceof IRefreshablePart refreshablePart) ||
+                    !(editor.getEditorInput() instanceof IDatabaseEditorInput input)) {
+                    continue;
+                }
+                DBSObject editorObject = input.getDatabaseObject();
+                if (editorObject == null || !isAffectedObject(editorObject, targets)) {
+                    continue;
+                }
+                try {
+                    refreshablePart.refreshPart(DBNEvent.FORCE_REFRESH, false);
+                } catch (RuntimeException e) {
+                    log.debug("Error refreshing open editor '" + editor.getTitle() + "'", e);
+                }
+            }
+        }
+    }
+
+    private static boolean isAffectedObject(@NotNull DBSObject object, @NotNull List<DBSObject> targets) {
+        for (DBSObject target : targets) {
+            DBSObject current = object;
+            while (current != null) {
+                if (current == target) {
+                    return true;
+                }
+                current = current.getParentObject();
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsIdentity(@NotNull List<DBSObject> objects, @NotNull DBSObject object) {
+        for (DBSObject item : objects) {
+            if (item == object) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void notifyRefreshed(

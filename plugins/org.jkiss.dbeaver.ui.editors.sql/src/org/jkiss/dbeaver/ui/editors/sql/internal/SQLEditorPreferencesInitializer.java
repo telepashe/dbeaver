@@ -143,7 +143,7 @@ public class SQLEditorPreferencesInitializer extends AbstractPreferenceInitializ
         PrefUtils.setDefaultPreferenceValue(
             store,
             SQLPreferenceConstants.SHOW_METADATA_REFRESH_NOTIFICATION,
-            SQLPreferenceConstants.MetadataRefreshBehavior.ASK.name()
+            SQLPreferenceConstants.MetadataRefreshBehavior.ALWAYS.name()
         );
         PrefUtils.setDefaultPreferenceValue(store, SQLPreferenceConstants.CLEAR_OUTPUT_BEFORE_EXECUTE, false);
 

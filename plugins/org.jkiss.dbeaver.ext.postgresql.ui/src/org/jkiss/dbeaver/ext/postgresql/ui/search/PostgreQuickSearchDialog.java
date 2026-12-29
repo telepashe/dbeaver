@@ -34,10 +34,12 @@ import org.eclipse.swt.widgets.TableItem;
 import org.eclipse.swt.widgets.Text;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.DBDatabaseException;
 import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreDatabase;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreDataSource;
+import org.jkiss.dbeaver.ext.postgresql.model.PostgreForceRefreshSupport;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreMaterializedView;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreProcedure;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreProcedureKind;
@@ -45,6 +47,11 @@ import org.jkiss.dbeaver.ext.postgresql.model.PostgreSchema;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreTable;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreTableBase;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreViewBase;
+import org.jkiss.dbeaver.model.exec.DBCExecutionPurpose;
+import org.jkiss.dbeaver.model.exec.jdbc.JDBCPreparedStatement;
+import org.jkiss.dbeaver.model.exec.jdbc.JDBCResultSet;
+import org.jkiss.dbeaver.model.exec.jdbc.JDBCSession;
+import org.jkiss.dbeaver.model.impl.jdbc.JDBCUtils;
 import org.jkiss.dbeaver.model.runtime.AbstractJob;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 import org.jkiss.dbeaver.model.struct.DBSObject;
@@ -52,12 +59,19 @@ import org.jkiss.dbeaver.ui.UIUtils;
 import org.jkiss.dbeaver.ui.dialogs.BaseDialog;
 import org.jkiss.utils.CommonUtils;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -80,12 +94,14 @@ public class PostgreQuickSearchDialog extends BaseDialog {
 
     private final List<SearchItem> items = new ArrayList<>();
     private final Set<DBSObject> indexedObjects = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<Long, SearchItem> itemsByOid = new HashMap<>();
 
     private Text filterText;
     private Table resultTable;
     private Label statusLabel;
     private volatile boolean loading;
     private AbstractJob loadJob;
+    private AbstractJob catalogJob;
     private volatile boolean closed;
     private List<SearchItem> visibleItems = Collections.emptyList();
     @Nullable
@@ -136,7 +152,10 @@ public class PostgreQuickSearchDialog extends BaseDialog {
         filterText = new Text(area, SWT.SINGLE | SWT.BORDER | SWT.SEARCH | SWT.ICON_SEARCH | SWT.ICON_CANCEL);
         filterText.setMessage("스키마.객체명 또는 이름 일부 (예: public.orders, user)");
         filterText.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        filterText.addModifyListener(e -> applyFilter());
+        filterText.addModifyListener(e -> {
+            applyFilter();
+            scheduleCatalogSearch();
+        });
         filterText.addKeyListener(new KeyAdapter() {
             @Override
             public void keyPressed(KeyEvent e) {
@@ -205,6 +224,10 @@ public class PostgreQuickSearchDialog extends BaseDialog {
         if (job != null) {
             job.cancel();
         }
+        AbstractJob searchJob = catalogJob;
+        if (searchJob != null) {
+            searchJob.cancel();
+        }
         return super.close();
     }
 
@@ -267,6 +290,7 @@ public class PostgreQuickSearchDialog extends BaseDialog {
                     UIUtils.syncExec(() -> {
                         if (!closed && resultTable != null && !resultTable.isDisposed()) {
                             applyFilter();
+                            scheduleCatalogSearch();
                         }
                     });
                 }
@@ -286,14 +310,34 @@ public class PostgreQuickSearchDialog extends BaseDialog {
                 continue;
             }
             SearchItem item = createSearchItem(object);
-            if (item != null) {
-                items.add(item);
-                added = true;
+            if (item == null) {
+                continue;
             }
+            if (item.objectId > 0) {
+                SearchItem existing = itemsByOid.get(item.objectId);
+                if (existing != null) {
+                    // Same object with a newer object instance after a schema refresh
+                    existing.object = object;
+                    continue;
+                }
+                itemsByOid.put(item.objectId, item);
+            }
+            items.add(item);
+            added = true;
         }
         if (added && statusLabel != null && !statusLabel.isDisposed()) {
             updateStatus(items.size());
         }
+    }
+
+    private static long getObjectId(@NotNull DBSObject object) {
+        if (object instanceof PostgreTableBase table) {
+            return table.getObjectId();
+        }
+        if (object instanceof PostgreProcedure procedure) {
+            return procedure.getObjectId();
+        }
+        return 0L;
     }
 
     @Nullable
@@ -328,7 +372,7 @@ public class PostgreQuickSearchDialog extends BaseDialog {
         if (schema == null || CommonUtils.isEmpty(object.getName())) {
             return null;
         }
-        return new SearchItem(schema, object, displayName, typeName);
+        return new SearchItem(schema, object, displayName, typeName, getObjectId(object));
     }
 
     private static boolean isSearchableSchema(@NotNull PostgreSchema schema) {
@@ -485,8 +529,207 @@ public class PostgreQuickSearchDialog extends BaseDialog {
         okPressed();
     }
 
+    /**
+     * Searches the live PostgreSQL catalog for objects matching the current filter text. When the catalog returns an
+     * object that is missing from the in-memory model caches (for example a table created by a DDL statement executed
+     * just now), only the owning schema is reloaded and the fresh objects are merged into the result list.
+     */
+    private void scheduleCatalogSearch() {
+        if (closed || loading || filterText == null || filterText.isDisposed()) {
+            return;
+        }
+        AbstractJob previous = catalogJob;
+        if (previous != null) {
+            previous.cancel();
+        }
+        catalogJob = null;
+        String query = filterText.getText().trim();
+        if (query.isEmpty()) {
+            return;
+        }
+        List<String> patterns = new ArrayList<>();
+        for (String rawToken : query.toLowerCase(Locale.ROOT).split("\\s+")) {
+            String token = rawToken;
+            int paren = token.indexOf('(');
+            if (paren > 0) {
+                token = token.substring(0, paren);
+            }
+            if (token.isEmpty()) {
+                continue;
+            }
+            patterns.add("%" + escapeLikePattern(token) + "%");
+        }
+        if (patterns.isEmpty()) {
+            return;
+        }
+        Set<Long> knownOids = new HashSet<>(itemsByOid.keySet());
+        AbstractJob job = new AbstractJob("Searching PostgreSQL catalog") {
+            @NotNull
+            @Override
+            protected IStatus run(@NotNull DBRProgressMonitor monitor) {
+                try {
+                    List<CatalogHit> hits = searchCatalog(monitor, patterns);
+                    if (hits.isEmpty() || monitor.isCanceled() || closed) {
+                        return Status.OK_STATUS;
+                    }
+                    Set<String> schemasWithNewObjects = new LinkedHashSet<>();
+                    for (CatalogHit hit : hits) {
+                        if (!knownOids.contains(hit.objectId)) {
+                            schemasWithNewObjects.add(hit.schemaName);
+                        }
+                    }
+                    if (schemasWithNewObjects.isEmpty()) {
+                        return Status.OK_STATUS;
+                    }
+                    Collection<PostgreSchema> schemas = database.getSchemas(monitor);
+                    List<PostgreSchema> targets = new ArrayList<>();
+                    for (PostgreSchema schema : schemas) {
+                        if (schemasWithNewObjects.contains(schema.getName()) && isSearchableSchema(schema)) {
+                            targets.add(schema);
+                        }
+                    }
+                    for (PostgreSchema schema : targets) {
+                        if (monitor.isCanceled() || closed) {
+                            return Status.OK_STATUS;
+                        }
+                        try {
+                            PostgreForceRefreshSupport.forceRefresh(monitor, schema);
+                        } catch (DBException | RuntimeException e) {
+                            log.debug("Error refreshing schema '" + schema.getName() + "' after quick search catalog hit", e);
+                            try {
+                                schema.refreshObject(monitor);
+                            } catch (DBException | RuntimeException e2) {
+                                log.debug("Error refreshing schema '" + schema.getName() + "'", e2);
+                            }
+                        }
+                        List<DBSObject> loaded = new ArrayList<>();
+                        try {
+                            loaded.addAll(schema.getTableCache().getAllObjects(monitor, schema));
+                            loaded.addAll(schema.getProceduresCache().getAllObjects(monitor, schema));
+                        } catch (DBException | RuntimeException e) {
+                            log.debug("Error loading objects of schema '" + schema.getName() + "'", e);
+                        }
+                        String schemaName = schema.getName();
+                        if (!loaded.isEmpty()) {
+                            UIUtils.syncExec(() -> {
+                                if (!closed && resultTable != null && !resultTable.isDisposed()) {
+                                    replaceSchemaItems(schemaName, loaded);
+                                    applyFilter();
+                                }
+                            });
+                        }
+                    }
+                } catch (DBException | RuntimeException e) {
+                    log.debug("Error searching PostgreSQL catalog", e);
+                }
+                return Status.OK_STATUS;
+            }
+        };
+        job.setUser(false);
+        job.setSystem(true);
+        catalogJob = job;
+        job.schedule();
+    }
+
+    private void replaceSchemaItems(@NotNull String schemaName, @NotNull List<DBSObject> loaded) {
+        Iterator<SearchItem> iterator = items.iterator();
+        while (iterator.hasNext()) {
+            SearchItem item = iterator.next();
+            if (item.schemaName.equals(schemaName)) {
+                iterator.remove();
+                if (item.objectId > 0) {
+                    itemsByOid.remove(item.objectId, item);
+                }
+                indexedObjects.remove(item.object);
+            }
+        }
+        addObjects(loaded);
+    }
+
+    @NotNull
+    private List<CatalogHit> searchCatalog(@NotNull DBRProgressMonitor monitor, @NotNull List<String> patterns)
+        throws DBException {
+        StringBuilder tokenConditionRel = new StringBuilder();
+        StringBuilder tokenConditionProc = new StringBuilder();
+        for (int i = 0; i < patterns.size(); i++) {
+            tokenConditionRel.append(" AND lower(n.nspname || '.' || c.relname) LIKE ? ESCAPE '\\'");
+            tokenConditionProc.append(" AND lower(n.nspname || '.' || p.proname) LIKE ? ESCAPE '\\'");
+        }
+        String sql = "SELECT x.schema_name, x.object_name, x.object_id, x.kind FROM ("
+            + " SELECT n.nspname AS schema_name, c.relname AS object_name, c.oid AS object_id,"
+            + "        CASE c.relkind WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END AS kind"
+            + "   FROM pg_catalog.pg_class c"
+            + "   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
+            + "  WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')"
+            + "    AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
+            + "    AND n.nspname NOT LIKE 'pg\\_toast%'"
+            + "    AND n.nspname NOT LIKE 'pg\\_temp%'"
+            + tokenConditionRel
+            + "  UNION ALL"
+            + "  SELECT n.nspname, p.proname, p.oid,"
+            + "         CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END"
+            + "    FROM pg_catalog.pg_proc p"
+            + "    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace"
+            + "   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')"
+            + "     AND n.nspname NOT LIKE 'pg\\_toast%'"
+            + "     AND n.nspname NOT LIKE 'pg\\_temp%'"
+            + tokenConditionProc
+            + ") x ORDER BY x.schema_name, x.object_name LIMIT 200";
+        List<CatalogHit> hits = new ArrayList<>();
+        try (JDBCSession session = database.getMetaContext().openSession(monitor, DBCExecutionPurpose.META, "Search PostgreSQL catalog")) {
+            try (JDBCPreparedStatement statement = session.prepareStatement(sql)) {
+                int index = 1;
+                for (String pattern : patterns) {
+                    statement.setString(index++, pattern);
+                }
+                for (String pattern : patterns) {
+                    statement.setString(index++, pattern);
+                }
+                try (JDBCResultSet resultSet = statement.executeQuery()) {
+                    while (resultSet.next()) {
+                        String schemaName = JDBCUtils.safeGetString(resultSet, "schema_name");
+                        String objectName = JDBCUtils.safeGetString(resultSet, "object_name");
+                        long objectId = JDBCUtils.safeGetLong(resultSet, "object_id");
+                        if (!CommonUtils.isEmpty(schemaName) && !CommonUtils.isEmpty(objectName)) {
+                            hits.add(new CatalogHit(objectId, schemaName, objectName));
+                        }
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new DBDatabaseException(e, database.getDataSource());
+        }
+        return hits;
+    }
+
+    @NotNull
+    private static String escapeLikePattern(@NotNull String value) {
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '\\' || c == '%' || c == '_') {
+                sb.append('\\');
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    private static final class CatalogHit {
+        final long objectId;
+        final String schemaName;
+        final String objectName;
+
+        CatalogHit(long objectId, @NotNull String schemaName, @NotNull String objectName) {
+            this.objectId = objectId;
+            this.schemaName = schemaName;
+            this.objectName = objectName;
+        }
+    }
+
     private static final class SearchItem {
-        private final DBSObject object;
+        private DBSObject object;
+        private final long objectId;
         private final String schemaName;
         private final String displayName;
         private final String typeName;
@@ -498,9 +741,11 @@ public class PostgreQuickSearchDialog extends BaseDialog {
             @NotNull PostgreSchema schema,
             @NotNull DBSObject object,
             @NotNull String displayName,
-            @NotNull String typeName
+            @NotNull String typeName,
+            long objectId
         ) {
             this.object = object;
+            this.objectId = objectId;
             this.schemaName = schema.getName();
             this.displayName = displayName;
             this.typeName = typeName;

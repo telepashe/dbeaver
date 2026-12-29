@@ -77,12 +77,23 @@ public final class SQLMetadataRefreshTargetResolver {
 
         if (operation.objectKind() == SQLObjectOperation.ObjectKind.DATABASE ||
             operation.objectKind() == SQLObjectOperation.ObjectKind.CATALOG) {
-            if (operation.operation() != SQLObjectOperation.Operation.ALTER) {
+            if (operation.operation() == SQLObjectOperation.Operation.CREATE ||
+                operation.operation() == SQLObjectOperation.Operation.DROP ||
+                operation.operation() == SQLObjectOperation.Operation.RENAME) {
                 return new RefreshTarget.DataSource();
             }
-            return nameParts.isEmpty()
+            if (nameParts.isEmpty()) {
+                return defaultCatalog == null
+                    ? new RefreshTarget.DataSource()
+                    : new RefreshTarget.Catalog(defaultCatalog.getName());
+            }
+            return new RefreshTarget.Catalog(nameParts.getLast());
+        }
+        if (operation.objectKind() == SQLObjectOperation.ObjectKind.ROLE) {
+            // Roles are cached per database instance
+            return defaultCatalog == null
                 ? new RefreshTarget.DataSource()
-                : new RefreshTarget.Catalog(nameParts.getLast());
+                : new RefreshTarget.Catalog(defaultCatalog.getName());
         }
         if (operation.objectKind() == SQLObjectOperation.ObjectKind.SCHEMA) {
             if (nameParts.size() < 2 && defaults != null && defaults.supportsCatalogChange()) {
@@ -91,7 +102,13 @@ public final class SQLMetadataRefreshTargetResolver {
             }
             String catalogName = nameParts.size() > 1 ? nameParts.get(nameParts.size() - 2) :
                 defaultCatalog == null ? null : defaultCatalog.getName();
-            if (operation.operation() != SQLObjectOperation.Operation.ALTER) {
+            boolean schemaItself = operation.operation() == SQLObjectOperation.Operation.ALTER ||
+                operation.operation() == SQLObjectOperation.Operation.GRANT ||
+                operation.operation() == SQLObjectOperation.Operation.REVOKE ||
+                operation.operation() == SQLObjectOperation.Operation.COMMENT ||
+                operation.operation() == SQLObjectOperation.Operation.TRUNCATE ||
+                operation.operation() == SQLObjectOperation.Operation.REFRESH;
+            if (!schemaItself) {
                 return catalogName == null
                     ? new RefreshTarget.DataSource()
                     : new RefreshTarget.Catalog(catalogName);

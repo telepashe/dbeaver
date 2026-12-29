@@ -36,7 +36,12 @@ public record SQLObjectOperation(
         CREATE,
         DROP,
         ALTER,
-        RENAME
+        RENAME,
+        GRANT,
+        REVOKE,
+        COMMENT,
+        TRUNCATE,
+        REFRESH
     }
 
     public enum ObjectKind {
@@ -50,6 +55,12 @@ public record SQLObjectOperation(
         PROCEDURE,
         SEQUENCE,
         SYNONYM,
+        TYPE,
+        EXTENSION,
+        TRIGGER,
+        POLICY,
+        ROLE,
+        OBJECT,
         OTHER
     }
 }

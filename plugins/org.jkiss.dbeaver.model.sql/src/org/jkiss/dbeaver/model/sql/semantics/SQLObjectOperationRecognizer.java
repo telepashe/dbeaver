@@ -110,10 +110,14 @@ public final class SQLObjectOperationRecognizer {
     ) {
         RecognitionErrorListener errorListener = new RecognitionErrorListener();
         STMTreeNode tree = analyzer.parseSqlQueryTree(STMSource.fromString(queryText), errorListener);
-        if (tree == null || errorListener.hasErrors) {
-            return List.of();
+        List<SQLObjectOperation> operations = tree == null || errorListener.hasErrors ?
+            List.of() : recognizeTree(tree);
+        if (operations.isEmpty()) {
+            // Statements not covered by the LSM grammar (GRANT, REVOKE, COMMENT ON, ALTER DEFAULT PRIVILEGES,
+            // TRUNCATE, REFRESH MATERIALIZED VIEW, PostgreSQL specific CREATE/ALTER/DROP variants)
+            operations = SQLTextObjectOperationRecognizer.recognize(queryText);
         }
-        return recognizeTree(tree);
+        return operations;
     }
 
     @NotNull

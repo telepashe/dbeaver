@@ -20,8 +20,11 @@ import org.eclipse.jface.text.BadLocationException;
 import org.eclipse.jface.text.IDocument;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.DBDatabaseException;
 import org.jkiss.dbeaver.DBException;
+import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreDatabase;
+import org.jkiss.dbeaver.ext.postgresql.model.PostgreForceRefreshSupport;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreMaterializedView;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreProcedure;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreProcedureKind;
@@ -30,6 +33,11 @@ import org.jkiss.dbeaver.ext.postgresql.model.PostgreSequence;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreTable;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreTableBase;
 import org.jkiss.dbeaver.ext.postgresql.model.PostgreViewBase;
+import org.jkiss.dbeaver.model.exec.DBCExecutionPurpose;
+import org.jkiss.dbeaver.model.exec.jdbc.JDBCPreparedStatement;
+import org.jkiss.dbeaver.model.exec.jdbc.JDBCResultSet;
+import org.jkiss.dbeaver.model.exec.jdbc.JDBCSession;
+import org.jkiss.dbeaver.model.impl.jdbc.JDBCUtils;
 import org.jkiss.dbeaver.model.navigator.DBNDatabaseNode;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 import org.jkiss.dbeaver.model.struct.DBSObject;
@@ -37,6 +45,7 @@ import org.jkiss.dbeaver.runtime.DBWorkbench;
 import org.jkiss.dbeaver.ui.navigator.actions.NavigatorHandlerObjectBase;
 import org.jkiss.utils.CommonUtils;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -48,6 +57,8 @@ import java.util.Set;
  * Resolves SQL identifiers under the caret to PostgreSQL objects and opens them in the entity editor.
  */
 public final class PostgreSqlObjectLocator {
+
+    private static final Log log = Log.getLog(PostgreSqlObjectLocator.class);
 
     private static final Set<String> SQL_KEYWORDS = Set.of(
         "ADD", "ALL", "ALTER", "AND", "ANY", "AS", "ASC", "BEGIN", "BETWEEN", "BY", "CASE", "CAST",
@@ -292,6 +303,22 @@ public final class PostgreSqlObjectLocator {
         @Nullable String defaultSchemaName,
         @NotNull Token token
     ) throws DBException {
+        List<DBSObject> result = findInCachedSchemas(monitor, database, defaultSchemaName, token);
+        if (!result.isEmpty()) {
+            return result;
+        }
+        // Cache miss (for example a table created by a DDL executed just now or in another session):
+        // check the live PostgreSQL catalog for the object and refresh only the owning schema.
+        return findWithCatalogRefresh(monitor, database, defaultSchemaName, token);
+    }
+
+    @NotNull
+    private static List<DBSObject> findInCachedSchemas(
+        @NotNull DBRProgressMonitor monitor,
+        @NotNull PostgreDatabase database,
+        @Nullable String defaultSchemaName,
+        @NotNull Token token
+    ) throws DBException {
         List<DBSObject> result = new ArrayList<>();
         Collection<PostgreSchema> allSchemas = database.getSchemas(monitor);
         if (token.getSchemaName() != null) {
@@ -323,6 +350,105 @@ public final class PostgreSqlObjectLocator {
             collectSchemaMatches(monitor, schema, token, result);
         }
         return result;
+    }
+
+    @NotNull
+    private static List<DBSObject> findWithCatalogRefresh(
+        @NotNull DBRProgressMonitor monitor,
+        @NotNull PostgreDatabase database,
+        @Nullable String defaultSchemaName,
+        @NotNull Token token
+    ) throws DBException {
+        List<String> schemaNames = probeCatalogSchemaNames(monitor, database, token);
+        if (schemaNames.isEmpty() || monitor.isCanceled()) {
+            return List.of();
+        }
+        Collection<PostgreSchema> allSchemas = database.getSchemas(monitor);
+        List<PostgreSchema> schemasToRefresh = new ArrayList<>();
+        for (String schemaName : schemaNames) {
+            PostgreSchema schema = findSchemaByName(allSchemas, schemaName);
+            if (schema != null && !schemasToRefresh.contains(schema)) {
+                schemasToRefresh.add(schema);
+            }
+        }
+        // Search the default schema first
+        schemasToRefresh.sort(Comparator.comparingInt((PostgreSchema schema) ->
+            defaultSchemaName != null && schema.getName().equalsIgnoreCase(defaultSchemaName) ? 0 : 1));
+        for (PostgreSchema schema : schemasToRefresh) {
+            if (monitor.isCanceled()) {
+                break;
+            }
+            try {
+                PostgreForceRefreshSupport.forceRefresh(monitor, schema);
+            } catch (DBException | RuntimeException e) {
+                log.debug("Error refreshing schema '" + schema.getName() + "' after go to definition cache miss", e);
+                try {
+                    schema.refreshObject(monitor);
+                } catch (DBException | RuntimeException e2) {
+                    log.debug("Error refreshing schema '" + schema.getName() + "'", e2);
+                }
+            }
+            List<DBSObject> result = new ArrayList<>();
+            collectSchemaMatches(monitor, schema, token, result);
+            if (!result.isEmpty()) {
+                return result;
+            }
+        }
+        return List.of();
+    }
+
+    /**
+     * Looks up the schemas containing relations or functions with the requested name directly in pg_catalog.
+     */
+    @NotNull
+    private static List<String> probeCatalogSchemaNames(
+        @NotNull DBRProgressMonitor monitor,
+        @NotNull PostgreDatabase database,
+        @NotNull Token token
+    ) throws DBException {
+        boolean quoted = token.isObjectNameQuoted();
+        StringBuilder sql = new StringBuilder();
+        sql.append("SELECT n.nspname AS schema_name\n");
+        sql.append("FROM (\n");
+        sql.append("    SELECT c.relnamespace AS ns FROM pg_catalog.pg_class c\n");
+        sql.append("     WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ");
+        sql.append(quoted ? "c.relname = ?" : "lower(c.relname) = lower(?)");
+        sql.append("\n    UNION ALL\n");
+        sql.append("    SELECT p.pronamespace AS ns FROM pg_catalog.pg_proc p\n");
+        sql.append("     WHERE ");
+        sql.append(quoted ? "p.proname = ?" : "lower(p.proname) = lower(?)");
+        sql.append("\n) x\n");
+        sql.append("JOIN pg_catalog.pg_namespace n ON n.oid = x.ns\n");
+        if (token.getSchemaName() != null) {
+            sql.append("WHERE lower(n.nspname) = lower(?)\n");
+        } else {
+            sql.append("WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')\n");
+            sql.append("  AND n.nspname NOT LIKE 'pg\\_toast%'\n");
+            sql.append("  AND n.nspname NOT LIKE 'pg\\_temp%'\n");
+        }
+        sql.append("ORDER BY n.nspname");
+
+        List<String> schemaNames = new ArrayList<>();
+        try (JDBCSession session = database.getMetaContext().openSession(monitor, DBCExecutionPurpose.META, "Find PostgreSQL object")) {
+            try (JDBCPreparedStatement statement = session.prepareStatement(sql.toString())) {
+                statement.setString(1, token.getObjectName());
+                statement.setString(2, token.getObjectName());
+                if (token.getSchemaName() != null) {
+                    statement.setString(3, token.getSchemaName());
+                }
+                try (JDBCResultSet resultSet = statement.executeQuery()) {
+                    while (resultSet.next()) {
+                        String schemaName = JDBCUtils.safeGetString(resultSet, "schema_name");
+                        if (!CommonUtils.isEmpty(schemaName) && !schemaNames.contains(schemaName)) {
+                            schemaNames.add(schemaName);
+                        }
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new DBDatabaseException(e, database.getDataSource());
+        }
+        return schemaNames;
     }
 
     @Nullable

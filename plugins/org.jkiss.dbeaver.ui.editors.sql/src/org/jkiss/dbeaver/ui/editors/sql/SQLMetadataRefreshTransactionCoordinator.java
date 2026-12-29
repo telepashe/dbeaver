@@ -170,6 +170,11 @@ final class SQLMetadataRefreshTransactionCoordinator {
                         return;
                     }
                     if (sameNavigatorContext) {
+                        if (refreshBehavior == MetadataRefreshBehavior.ALWAYS) {
+                            // Transactional DDL is not visible to the metadata refresh connection until COMMIT.
+                            // completeCommit() refreshes the targets automatically right after the commit.
+                            return;
+                        }
                         showRefreshNotification(
                             context,
                             SQLEditorMessages.sql_editor_metadata_refresh_pending_notification,
