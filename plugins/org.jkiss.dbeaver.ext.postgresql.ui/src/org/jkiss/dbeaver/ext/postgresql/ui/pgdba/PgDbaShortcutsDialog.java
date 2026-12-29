@@ -500,6 +500,10 @@ public class PgDbaShortcutsDialog extends BaseDialog {
             PgDbaConstants.CMD_SESSION_STATUS,
             "pgdba.shortcuts.item.sessionStatus.name", "세션 상태 바 표시 (Role / Timeout)",
             "pgdba.shortcuts.item.sessionStatus.desc", "SQL 에디터 상단의 세션 상태 바 켜기/끄기"));
+        entries.add(new ShortcutEntry(
+            PgDbaConstants.CMD_TREE_LIGHT,
+            "pgdba.shortcuts.item.treeLight.name", "트리 경량화 ON/OFF",
+            "pgdba.shortcuts.item.treeLight.desc", "대량 객체 트리 경량화 설정 5개를 한 번에 켜기/끄기 (JVM 메모리 변경 없음)"));
         return entries;
     }
 

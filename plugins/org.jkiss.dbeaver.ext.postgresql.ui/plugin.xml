@@ -384,6 +384,10 @@
                  name="%command.pgdba.sessionStatus.name"
                  description="%command.pgdba.sessionStatus.description"
                  categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
+        <command id="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.treeLight"
+                 name="%command.pgdba.treeLight.name"
+                 description="%command.pgdba.treeLight.description"
+                 categoryId="org.jkiss.dbeaver.ext.postgresql.ui.category.pgdba"/>
     </extension>
 
     <extension point="org.eclipse.ui.handlers">
@@ -429,6 +433,8 @@
         </handler>
         <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.sessionStatus"
                  class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaSessionStatusHandler"/>
+        <handler commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.treeLight"
+                 class="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.PgDbaTreeLightHandler"/>
     </extension>
     
     <extension point="org.eclipse.ui.handlers">
@@ -633,6 +639,7 @@
                 <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.explainAnalyzer" id="pgdba.tools.explainAnalyzer"/>
                 <separator name="pgdba.session" visible="true"/>
                 <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.sessionStatus" id="pgdba.tools.sessionStatus" style="toggle"/>
+                <command commandId="org.jkiss.dbeaver.ext.postgresql.ui.pgdba.treeLight" id="pgdba.tools.treeLight" style="toggle"/>
             </menu>
         </menuContribution>
         <menuContribution allPopups="false" locationURI="toolbar:org.eclipse.ui.main.toolbar?after=additions">

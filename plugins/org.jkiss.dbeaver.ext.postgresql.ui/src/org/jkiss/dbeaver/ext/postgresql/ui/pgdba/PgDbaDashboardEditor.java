@@ -68,6 +68,7 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
     private Composite topComposite;
     private Combo dataSourceCombo;
     private Button refreshButton;
+    private Button treeLightButton;
     private Combo modeCombo;
     private Label badgeLabel;
     private Label saturationLabel;
@@ -92,6 +93,7 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
     private int refreshGeneration;
     private int autoToken;
     private volatile boolean refreshingSuppressed;
+    private final Runnable treeLightStateListener = this::updateTreeLightButtonSafe;
 
     @Override
     public void createEditorControl(Composite parent) {
@@ -106,6 +108,8 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         topComposite.setLayout(topLayout);
 
         createHeader(topComposite);
+        PgDbaTreeLight.addListener(treeLightStateListener);
+        updateTreeLightButton();
 
         tabFolder = new CTabFolder(topComposite, SWT.TOP | SWT.FLAT | SWT.BORDER);
         tabFolder.setLayoutData(new GridData(GridData.FILL_BOTH));
@@ -149,7 +153,7 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
 
         Composite row1 = new Composite(header, SWT.NONE);
         row1.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
-        GridLayout row1Layout = new GridLayout(8, false);
+        GridLayout row1Layout = new GridLayout(9, false);
         row1Layout.marginWidth = 0;
         row1Layout.marginHeight = 0;
         row1.setLayout(row1Layout);
@@ -177,6 +181,10 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         configButton.setText("대시보드 동작 설정");
         configButton.setToolTipText("대시보드 전반 설정 — 실행 모드 기본값, 자동 갱신 주기, 조회 타임아웃(ms), 스냅샷 최소 관측 기간/보관 기간. 로컬 JSON에만 저장됩니다.");
         configButton.addListener(SWT.Selection, e -> openDashboardSettingsDialog());
+
+        treeLightButton = new Button(row1, SWT.TOGGLE);
+        treeLightButton.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false));
+        treeLightButton.addListener(SWT.Selection, e -> onTreeLightToggled());
 
         lastRefreshLabel = new Label(row1, SWT.NONE);
         GridData lastData = new GridData(SWT.FILL, SWT.CENTER, true, false);
@@ -228,6 +236,55 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         dataSourceCombo.setItems(buildDataSourceItems());
     }
 
+    /**
+     * Re-reads the PostgreSQL data source list (names and connected state) into the header combo.
+     * The previously selected connection is kept when it still exists. Must be called on the UI thread.
+     */
+    private void refreshDataSourceList() {
+        int previousIndex = dataSourceCombo.getSelectionIndex();
+        DBPDataSourceContainer previousSelection = previousIndex >= 0 && previousIndex < dataSources.size()
+            ? dataSources.get(previousIndex)
+            : null;
+        PgDbaTarget currentTarget = target;
+        loadDataSources();
+        if (currentTarget != null) {
+            selectTargetInCombo(currentTarget);
+        } else if (previousSelection != null) {
+            int index = indexOfContainer(previousSelection);
+            if (index >= 0) {
+                dataSourceCombo.select(index);
+            }
+        }
+        if (refreshButton != null && !refreshButton.isDisposed()) {
+            refreshButton.setEnabled(!dataSources.isEmpty());
+        }
+    }
+
+    private void onTreeLightToggled() {
+        if (treeLightButton == null || treeLightButton.isDisposed()) {
+            return;
+        }
+        PgDbaTreeLight.setEnabled(treeLightButton.getSelection());
+        updateTreeLightButton();
+    }
+
+    private void updateTreeLightButtonSafe() {
+        if (disposed) {
+            return;
+        }
+        UIUtils.syncExec(this::updateTreeLightButton);
+    }
+
+    private void updateTreeLightButton() {
+        if (treeLightButton == null || treeLightButton.isDisposed()) {
+            return;
+        }
+        boolean enabled = PgDbaTreeLight.isEnabled();
+        treeLightButton.setSelection(enabled);
+        treeLightButton.setText(PgDbaTreeLight.labelText(enabled));
+        treeLightButton.setToolTipText(PgDbaTreeLight.tooltipText(enabled));
+    }
+
     private String[] buildDataSourceItems() {
         String[] items = new String[dataSources.size()];
         for (int i = 0; i < dataSources.size(); i++) {
@@ -269,12 +326,18 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
         if (wanted == null || wanted.dataSource == null || wanted.dataSource.getContainer() == null) {
             return -1;
         }
-        DBPDataSourceContainer targetContainer = wanted.dataSource.getContainer();
-        String targetId = targetContainer.getId();
-        String targetName = targetContainer.getName();
+        return indexOfContainer(wanted.dataSource.getContainer());
+    }
+
+    private int indexOfContainer(@Nullable DBPDataSourceContainer wantedContainer) {
+        if (wantedContainer == null) {
+            return -1;
+        }
+        String targetId = wantedContainer.getId();
+        String targetName = wantedContainer.getName();
         for (int i = 0; i < dataSources.size(); i++) {
             DBPDataSourceContainer container = dataSources.get(i);
-            if (container == targetContainer
+            if (container == wantedContainer
                 || (targetId != null && targetId.equals(container.getId()))
                 || (targetName != null && targetName.equals(container.getName()))) {
                 return i;
@@ -457,11 +520,31 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
     }
 
     private void doRefresh(boolean userTriggered) {
-        if (disposed || headerLoading || topComposite == null || topComposite.isDisposed()) {
+        if (disposed || topComposite == null || topComposite.isDisposed()) {
+            return;
+        }
+        if (Display.getCurrent() == null) {
+            // The connection list refresh touches SWT widgets, so bounce to the UI thread when needed.
+            UIUtils.syncExec(() -> doRefresh(userTriggered));
+            return;
+        }
+        // Refresh the connection combo (names + connected state) before probing, so connections opened or
+        // closed elsewhere show up when the user presses F5 / 새로고침.
+        refreshDataSourceList();
+        if (headerLoading) {
             return;
         }
         PgDbaTarget currentTarget = target;
         if (currentTarget == null) {
+            if (userTriggered) {
+                if (dataSources.isEmpty()) {
+                    setWarning("등록된 PostgreSQL 연결이 없습니다. 먼저 PostgreSQL 연결을 만들어 주세요.");
+                    setLastRefresh("연결 없음");
+                } else {
+                    setWarning("연결을 선택해 주세요. 헤더의 'PG 연결' 목록에서 연결할 PostgreSQL 데이터소스를 선택하면 조회를 시작합니다.");
+                    setLastRefresh("연결 선택 대기");
+                }
+            }
             return;
         }
         headerLoading = true;
@@ -700,6 +783,7 @@ public class PgDbaDashboardEditor extends SinglePageDatabaseEditor<PgDbaDashboar
     public void dispose() {
         disposed = true;
         autoToken++;
+        PgDbaTreeLight.removeListener(treeLightStateListener);
         for (PgDbaAbstractTab tab : tabs) {
             if (tab != null) {
                 try {
